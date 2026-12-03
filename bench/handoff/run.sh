@@ -5,13 +5,16 @@
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 BX=$PWD/target/release/bx H=$PWD/bench/handoff
-export XDG_RUNTIME_DIR=$(mktemp -d) BX_LIVE_PORT=7659 BX_LIVE_USER=test@example
+# Fully isolated: throwaway HOME (profiles, logs, agent-browser state), runtime dir, and a live port
+# the OS picks, so runs never meet the real service or each other.
+export BX_CHROME="${BX_CHROME:-$(readlink -f ~/.local/opt/google-chrome)/opt/google/chrome/chrome}"
+export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) BX_LIVE_PORT=0 BX_LIVE_USER=test@example
 chmod 700 "$XDG_RUNTIME_DIR"
 $BX serve >"$XDG_RUNTIME_DIR/serve.log" 2>&1 & SP=$!
 P=handoff-test; fails=0
 VNCPIDS=()   # this test's x11vnc processes; only their shared memory counts as a leak
 note_vnc() { VNCPIDS+=($(pgrep -f "unixsock $XDG_RUNTIME_DIR" || true)); }
-cleanup() { $BX stop -p $P >/dev/null 2>&1; kill $SP 2>/dev/null; wait $SP 2>/dev/null; rm -rf ~/.local/share/browserd/profiles/$P "$XDG_RUNTIME_DIR"; }
+cleanup() { $BX stop -p $P >/dev/null 2>&1; kill $SP 2>/dev/null; wait $SP 2>/dev/null; rm -rf "$HOME" "$XDG_RUNTIME_DIR"; }
 trap cleanup EXIT
 sleep 1
 front() { node $H/front.mjs "$PORT"; }
