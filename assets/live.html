@@ -56,7 +56,8 @@
   });
   for (const b of document.querySelectorAll('[data-key]')) b.addEventListener('click', () => rfb.sendKey(Number(b.dataset.key)));
   document.getElementById('done').addEventListener('click', async () => {
-    await fetch(base + '/done', { method: 'POST' });
+    const res = await fetch(base + '/done', { method: 'POST' }).catch(() => null);
+    if (!res || !res.ok) { status.textContent = 'Done failed (link expired?). Tell the agent.'; return; }
     rfb.disconnect();
     document.body.innerHTML = '<p style="padding:24px">Thanks. The agent continues.</p>';
   });

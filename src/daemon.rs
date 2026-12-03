@@ -1,14 +1,20 @@
 //! `bx serve`: owns the browsers. Control API on a unix socket (0600, in a 0700 dir);
 //! live view (noVNC) on 127.0.0.1, published tailnet-only with `tailscale serve`.
+//!
+//! Locking: the registry lock is only held to look up or insert a profile's slot. Each slot has
+//! its own lock, held for that profile's launch, close and handoff changes, never across another
+//! profile's work.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -21,24 +27,38 @@ use crate::browser::{Browser, DETECT, data_dir, set_mode};
 
 const LIVE_PAGE: &str = include_str!("../assets/live.html");
 
+#[derive(Clone, Copy, PartialEq)]
+enum HandoffState {
+    Pending,
+    Done,
+    Expired,
+    Cancelled,
+}
+
 struct Handoff {
     token: String,
     reason: String,
-    done: bool,
+    target: Option<String>,
+    created: Instant,
+    state: HandoffState,
 }
 
-struct Entry {
+struct Live {
     browser: Browser,
     touched: Instant,
     seen: String,
     handoff: Option<Handoff>,
 }
 
+type Slot = Arc<Mutex<Option<Live>>>;
+
 #[derive(Clone)]
 struct App {
-    browsers: Arc<Mutex<HashMap<String, Entry>>>,
+    slots: Arc<StdMutex<HashMap<String, Slot>>>,
+    /// Live-view token -> profile, so a live request never waits on other profiles' slots.
+    tokens: Arc<StdMutex<HashMap<String, String>>>,
     run_dir: PathBuf,
-    live_base: String,
+    closing: Arc<AtomicBool>,
 }
 
 pub fn run_dir() -> PathBuf {
@@ -53,12 +73,19 @@ fn env_num(key: &str, default: u64) -> u64 {
     std::env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
 }
 
+fn handoff_ttl() -> Duration {
+    Duration::from_secs(60 * env_num("BX_HANDOFF_MIN", 30))
+}
+
 pub async fn serve() -> Result<()> {
     let run_dir = run_dir();
     std::fs::create_dir_all(&run_dir)?;
     set_mode(&run_dir, 0o700);
-    let app = App { browsers: Arc::default(), run_dir: run_dir.clone(), live_base: live_base().await };
+    // One service at a time: a second one must not unlink the first one's socket.
+    let lock = std::fs::File::create(run_dir.join("bx.lock"))?;
+    lock.try_lock().map_err(|_| anyhow!("bx serve is already running"))?;
 
+    let app = App { slots: Arc::default(), tokens: Arc::default(), run_dir: run_dir.clone(), closing: Arc::default() };
     let control = Router::new()
         .route("/start", post(start))
         .route("/stop", post(stop))
@@ -74,26 +101,31 @@ pub async fn serve() -> Result<()> {
         .nest_service("/novnc", tower_http::services::ServeDir::new("/usr/share/novnc"))
         .with_state(app.clone());
 
+    let live_port = env_num("BX_LIVE_PORT", 7651);
+    let tcp = tokio::net::TcpListener::bind(("127.0.0.1", live_port as u16)).await.context("live port in use")?;
     let sock = socket_path();
     let _ = std::fs::remove_file(&sock);
     let unix = tokio::net::UnixListener::bind(&sock)?;
     set_mode(&sock, 0o600);
-    let live_port = env_num("BX_LIVE_PORT", 7651);
-    let tcp = tokio::net::TcpListener::bind(("127.0.0.1", live_port as u16)).await.context("live port in use")?;
-    eprintln!("bx: control {}, live {} -> 127.0.0.1:{live_port}", sock.display(), app.live_base);
+    eprintln!("bx: control {}, live 127.0.0.1:{live_port}", sock.display());
 
     tokio::spawn(reaper(app.clone()));
-    let shutdown = app.clone();
     tokio::select! {
         r = axum::serve(unix, control) => r?,
         r = axum::serve(tcp, live) => r?,
         _ = tokio::signal::ctrl_c() => {},
         _ = sigterm() => {},
     }
-    // Close every Chrome gracefully so profiles are flushed.
-    for (_, e) in shutdown.browsers.lock().await.drain() {
-        e.browser.close().await;
-    }
+    // Close every Chrome gracefully and at once, so profiles are flushed within systemd's deadline.
+    app.closing.store(true, Ordering::SeqCst);
+    let slots: Vec<Slot> = app.slots.lock().unwrap().values().cloned().collect();
+    futures_util::future::join_all(slots.into_iter().map(|s| async move {
+        if let Some(live) = s.lock().await.take() {
+            live.browser.close().await;
+        }
+    }))
+    .await;
+    drop(lock);
     Ok(())
 }
 
@@ -102,46 +134,73 @@ async fn sigterm() {
     s.recv().await;
 }
 
+/// `tailscale status`, read when needed (at boot, tailscaled may not be up yet).
+async fn tailscale_self() -> Option<Value> {
+    let out = tokio::process::Command::new("tailscale").args(["status", "--json"]).output().await.ok()?;
+    serde_json::from_slice(&out.stdout).ok()
+}
+
 /// The tailnet HTTPS address the live view is published on.
 async fn live_base() -> String {
     if let Ok(b) = std::env::var("BX_LIVE_URL") {
         return b;
     }
     let port = env_num("BX_LIVE_HTTPS_PORT", 8446);
-    let out = tokio::process::Command::new("tailscale").args(["status", "--json"]).output().await;
-    let host = out
-        .ok()
-        .and_then(|o| serde_json::from_slice::<Value>(&o.stdout).ok())
+    let host = tailscale_self()
+        .await
         .and_then(|v| v["Self"]["DNSName"].as_str().map(|s| s.trim_end_matches('.').to_string()))
         .unwrap_or_else(|| "localhost".into());
     format!("https://{host}:{port}")
 }
 
-/// Closes browsers that died or sat idle (no bx call and no tab change) with no open handoff.
+/// Who may open live views: the tailnet user who owns this machine (or BX_LIVE_USER).
+async fn live_user() -> Option<String> {
+    if let Ok(u) = std::env::var("BX_LIVE_USER") {
+        return Some(u);
+    }
+    let v = tailscale_self().await?;
+    let id = v["Self"]["UserID"].as_u64()?;
+    v["User"][id.to_string()]["LoginName"].as_str().map(String::from)
+}
+
+fn slot(app: &App, profile: &str) -> Slot {
+    app.slots.lock().unwrap().entry(profile.to_string()).or_default().clone()
+}
+
+fn all_slots(app: &App) -> Vec<(String, Slot)> {
+    app.slots.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+}
+
+/// Closes browsers that died or sat idle, and expires handoffs nobody finished.
+/// Activity: a bx call, a tab URL/title change, or a CDP client attached to a tab (an agent).
 async fn reaper(app: App) {
     let idle = Duration::from_secs(60 * env_num("BX_IDLE_MIN", 30));
     loop {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let mut map = app.browsers.lock().await;
-        let mut gone = vec![];
-        for (name, e) in map.iter_mut() {
-            if !e.browser.alive() {
-                gone.push(name.clone());
-                continue;
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        for (name, s) in all_slots(&app) {
+            let Ok(mut guard) = s.try_lock() else { continue }; // busy: launching, closing, in use
+            let Some(live) = guard.as_mut() else { continue };
+            if let Some(h) = &mut live.handoff {
+                if h.state == HandoffState::Pending && h.created.elapsed() > handoff_ttl() {
+                    h.state = HandoffState::Expired;
+                    live.browser.stop_vnc();
+                }
             }
-            let seen = e.browser.cdp.pages().await.map(|p| format!("{p:?}")).unwrap_or_default();
-            if seen != e.seen {
-                e.seen = seen;
-                e.touched = Instant::now();
+            let dead = !live.browser.alive();
+            if !dead {
+                let pages = live.browser.cdp.pages().await.unwrap_or_default();
+                let seen = format!("{pages:?}");
+                if seen != live.seen || pages.iter().any(|p| p["attached"] == true) {
+                    live.seen = seen;
+                    live.touched = Instant::now();
+                }
             }
-            if e.handoff.as_ref().is_none_or(|h| h.done) && e.touched.elapsed() > idle {
-                gone.push(name.clone());
-            }
-        }
-        for name in gone {
-            if let Some(e) = map.remove(&name) {
-                eprintln!("bx: closing {name} (idle or exited)");
-                e.browser.close().await;
+            let pending = live.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Pending);
+            if dead || (!pending && live.touched.elapsed() > idle) {
+                if let Some(live) = guard.take() {
+                    eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
+                    live.browser.close().await;
+                }
             }
         }
     }
@@ -154,6 +213,10 @@ struct Req {
     #[serde(default)]
     reason: String,
     #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    cancel: bool,
+    #[serde(default)]
     timeout: u64,
 }
 
@@ -161,8 +224,11 @@ fn default_profile() -> String {
     "default".into()
 }
 
-fn err(e: anyhow::Error) -> Response {
-    (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": format!("{e:#}") }))).into_response()
+fn reply(r: Result<Value>) -> Response {
+    match r {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("{e:#}") }))).into_response(),
+    }
 }
 
 fn valid(profile: &str) -> Result<()> {
@@ -172,76 +238,91 @@ fn valid(profile: &str) -> Result<()> {
     Ok(())
 }
 
-/// Starts the profile's browser if needed; returns its CDP port.
-async fn ensure(app: &App, profile: &str) -> Result<Value> {
+/// Runs `f` on the profile's running browser, starting it first if needed.
+async fn with_live<T>(app: &App, profile: &str, f: impl AsyncFnOnce(&mut Live) -> Result<T>) -> Result<T> {
     valid(profile)?;
-    let mut map = app.browsers.lock().await;
-    if let Some(e) = map.get_mut(profile) {
-        if e.browser.alive() {
-            e.touched = Instant::now();
-            return Ok(describe(e));
+    if app.closing.load(Ordering::SeqCst) {
+        bail!("service is shutting down; retry in a few seconds");
+    }
+    let s = slot(app, profile);
+    let mut guard = s.lock().await;
+    if let Some(live) = guard.as_mut() {
+        if !live.browser.alive() {
+            if let Some(dead) = guard.take() {
+                dead.browser.close().await;
+            }
         }
-        map.remove(profile);
     }
-    let max = env_num("BX_MAX", 4) as usize;
-    if map.len() >= max {
-        bail!("{max} browsers already open ({}); `bx stop -p <name>` one first", map.keys().cloned().collect::<Vec<_>>().join(", "));
+    if guard.is_none() {
+        let max = env_num("BX_MAX", 4) as usize;
+        let running: Vec<String> = all_slots(app)
+            .into_iter()
+            .filter(|(n, s)| n != profile && s.try_lock().map(|g| g.is_some()).unwrap_or(true))
+            .map(|(n, _)| n)
+            .collect();
+        if running.len() >= max {
+            bail!("{max} browsers already open ({}); `bx stop -p <name>` one you own first", running.join(", "));
+        }
+        let browser = Browser::launch(profile, &data_dir().join("profiles").join(profile)).await?;
+        *guard = Some(Live { browser, touched: Instant::now(), seen: String::new(), handoff: None });
     }
-    let browser = Browser::launch(profile, &data_dir().join("profiles").join(profile)).await?;
-    let e = Entry { browser, touched: Instant::now(), seen: String::new(), handoff: None };
-    let out = describe(&e);
-    map.insert(profile.into(), e);
-    Ok(out)
+    let live = guard.as_mut().expect("just started");
+    live.touched = Instant::now();
+    f(live).await
 }
 
-fn describe(e: &Entry) -> Value {
+fn describe(live: &Live) -> Value {
     json!({
-        "profile": e.browser.profile,
-        "port": e.browser.port,
-        "cdp": format!("http://127.0.0.1:{}", e.browser.port),
-        "display": format!(":{}", e.browser.display),
-        "idle_s": e.touched.elapsed().as_secs(),
-        "handoff": e.handoff.as_ref().map(|h| json!({ "reason": h.reason, "done": h.done })),
+        "profile": live.browser.profile,
+        "port": live.browser.port,
+        "cdp": format!("http://127.0.0.1:{}", live.browser.port),
+        "ws": live.browser.ws_url,
+        "display": format!(":{}", live.browser.display),
+        "idle_s": live.touched.elapsed().as_secs(),
+        "handoff": live.handoff.as_ref().filter(|h| h.state == HandoffState::Pending).map(|h| json!({ "reason": h.reason })),
     })
 }
 
 async fn start(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    match ensure(&app, &r.profile).await {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => err(e),
-    }
+    reply(with_live(&app, &r.profile, async |live| Ok(describe(live))).await)
 }
 
 async fn stop(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    let e = app.browsers.lock().await.remove(&r.profile);
-    match e {
-        Some(e) => {
-            e.browser.close().await;
-            Json(json!({ "stopped": r.profile })).into_response()
+    let s = slot(&app, &r.profile);
+    let mut guard = s.lock().await;
+    // Closed while the slot stays locked, so a start for this profile waits for Chrome to exit.
+    let stopped = match guard.take() {
+        Some(live) => {
+            live.browser.close().await;
+            json!(r.profile)
         }
-        None => Json(json!({ "stopped": null, "note": "was not running" })).into_response(),
+        None => Value::Null,
+    };
+    reply(Ok(json!({ "stopped": stopped })))
+}
+
+async fn list(State(app): State<App>) -> Response {
+    let mut running = vec![];
+    for (name, s) in all_slots(&app) {
+        match s.try_lock() {
+            Ok(g) => running.extend(g.as_ref().map(describe)),
+            Err(_) => running.push(json!({ "profile": name, "state": "busy (starting, stopping or in a handoff change)" })),
+        }
     }
-}
-
-async fn list(State(app): State<App>) -> Json<Value> {
-    let map = app.browsers.lock().await;
-    let mut profiles: Vec<String> = std::fs::read_dir(data_dir().join("profiles"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|d| d.file_name().to_string_lossy().into())
-        .collect();
+    let mut profiles: Vec<String> =
+        std::fs::read_dir(data_dir().join("profiles")).into_iter().flatten().flatten().map(|d| d.file_name().to_string_lossy().into()).collect();
     profiles.sort();
-    Json(json!({ "running": map.values().map(describe).collect::<Vec<_>>(), "profiles": profiles }))
+    reply(Ok(json!({ "running": running, "profiles": profiles })))
 }
 
-/// Every tab of the profile with what it shows (ok, challenge, blocked).
+/// Every tab of the profile with what it shows (ok, challenge, blocked). Queried outside the slot lock.
 async fn tabs(app: &App, profile: &str) -> Result<Value> {
     let cdp = {
-        let mut map = app.browsers.lock().await;
-        let e = map.get_mut(profile).context("not running; `bx start` first")?;
-        e.touched = Instant::now();
-        e.browser.cdp.clone()
+        let s = slot(app, profile);
+        let mut g = s.lock().await;
+        let live = g.as_mut().context("not running; `bx start` first")?;
+        live.touched = Instant::now();
+        live.browser.cdp.clone()
     };
     let mut out = vec![];
     for p in cdp.pages().await? {
@@ -253,55 +334,72 @@ async fn tabs(app: &App, profile: &str) -> Result<Value> {
 }
 
 async fn check(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    match tabs(&app, &r.profile).await {
-        Ok(t) => Json(json!({ "profile": r.profile, "tabs": t })).into_response(),
-        Err(e) => err(e),
-    }
+    reply(tabs(&app, &r.profile).await.map(|t| json!({ "profile": r.profile, "tabs": t })))
 }
 
 async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    let res: Result<Value> = async {
-        ensure(&app, &r.profile).await?;
-        let mut map = app.browsers.lock().await;
-        let e = map.get_mut(&r.profile).context("not running")?;
-        e.browser.vnc_socket(&app.run_dir).await?;
-        let h = match &mut e.handoff {
-            Some(h) if !h.done => {
-                h.reason = r.reason.clone();
-                h
+    let run_dir = app.run_dir.clone();
+    let res = with_live(&app, &r.profile, async |live| {
+        if r.cancel {
+            if let Some(h) = live.handoff.as_mut().filter(|h| h.state == HandoffState::Pending) {
+                h.state = HandoffState::Cancelled;
+                live.browser.stop_vnc();
             }
-            slot => slot.insert(Handoff { token: token(), reason: r.reason.clone(), done: false }),
+            return Ok(json!({ "profile": r.profile, "handoff": "cancelled" }));
+        }
+        // The agent's tab goes to the front, so Nand sees the right page.
+        let target = match &r.url {
+            Some(url) => {
+                let pages = live.browser.cdp.pages().await?;
+                let hit = pages.iter().find(|p| p["url"] == url.as_str()).or_else(|| pages.iter().find(|p| p["url"].as_str().is_some_and(|u| u.contains(url.as_str()))));
+                let id = hit.and_then(|p| p["targetId"].as_str()).with_context(|| format!("no tab with URL {url} (see `bx check`)"))?.to_string();
+                live.browser.cdp.call("Target.activateTarget", json!({ "targetId": id }), None).await?;
+                Some(id)
+            }
+            None => None,
         };
-        Ok(json!({ "profile": r.profile, "url": format!("{}/live/{}", app.live_base, h.token) }))
-    }
+        if let Some(h) = live.handoff.as_mut().filter(|h| h.state == HandoffState::Pending) {
+            if h.target.is_some() && target.is_some() && h.target != target {
+                bail!("Nand is already handling another tab on this profile ({}); run `bx wait`, then hand off again", h.reason);
+            }
+            if !r.reason.is_empty() {
+                h.reason = r.reason.clone();
+            }
+        } else {
+            let t = token();
+            app.tokens.lock().unwrap().insert(t.clone(), r.profile.clone());
+            live.handoff = Some(Handoff { token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending });
+        }
+        live.browser.vnc_socket(&run_dir).await?;
+        let h = live.handoff.as_ref().expect("set above");
+        Ok(json!({ "profile": r.profile, "url": format!("{}/live/{}", live_base().await, h.token), "expires_min": handoff_ttl().as_secs() / 60 }))
+    })
     .await;
-    match res {
-        Ok(v) => Json(v).into_response(),
-        Err(e) => err(e),
-    }
+    reply(res)
 }
 
-/// Waits (up to `timeout` s, max 540 so it fits one agent tool call) for Nand to press Done.
+/// Waits up to `timeout` s (default 100, so it fits an agent's tool-call limit) for the handoff
+/// to end: done, expired, cancelled, or none (no handoff, e.g. after a service restart).
 async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    let until = Instant::now() + Duration::from_secs(r.timeout.clamp(1, 540));
+    let until = Instant::now() + Duration::from_secs(if r.timeout == 0 { 100 } else { r.timeout.min(540) });
     loop {
         let state = {
-            let mut map = app.browsers.lock().await;
-            match map.get_mut(&r.profile) {
-                None => return err(anyhow::anyhow!("not running")),
-                Some(e) => {
-                    e.touched = Instant::now();
-                    match &e.handoff {
-                        None => "none",
-                        Some(h) if h.done => "done",
-                        Some(_) => "pending",
-                    }
-                }
+            let s = slot(&app, &r.profile);
+            let mut g = s.lock().await;
+            let Some(live) = g.as_mut() else { return reply(Err(anyhow!("not running; the handoff is gone, hand off again"))) };
+            live.touched = Instant::now();
+            match live.handoff.as_ref().map(|h| h.state) {
+                None => "none",
+                Some(HandoffState::Pending) if live.handoff.as_ref().is_some_and(|h| h.created.elapsed() > handoff_ttl()) => "expired",
+                Some(HandoffState::Pending) => "pending",
+                Some(HandoffState::Done) => "done",
+                Some(HandoffState::Expired) => "expired",
+                Some(HandoffState::Cancelled) => "cancelled",
             }
         };
         if state != "pending" || Instant::now() >= until {
             let t = tabs(&app, &r.profile).await.unwrap_or(json!([]));
-            return Json(json!({ "profile": r.profile, "handoff": state, "tabs": t })).into_response();
+            return reply(Ok(json!({ "profile": r.profile, "handoff": state, "tabs": t })));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
@@ -313,49 +411,78 @@ fn token() -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The profile whose open handoff has this token.
-async fn by_token(app: &App, token: &str) -> Option<String> {
-    let map = app.browsers.lock().await;
-    map.iter()
-        .find(|(_, e)| e.handoff.as_ref().is_some_and(|h| !h.done && h.token.len() == token.len() && h.token == token))
-        .map(|(k, _)| k.clone())
+/// The slot whose pending, unexpired handoff has this token.
+async fn by_token(app: &App, token: &str) -> Option<Slot> {
+    let profile = app.tokens.lock().unwrap().get(token).cloned()?;
+    let s = app.slots.lock().unwrap().get(&profile).cloned()?;
+    let ok = s.lock().await.as_ref().and_then(|l| l.handoff.as_ref()).is_some_and(|h| {
+        h.state == HandoffState::Pending && h.created.elapsed() <= handoff_ttl() && h.token == token
+    });
+    if ok { Some(s) } else { None }
 }
 
-async fn live_page(State(app): State<App>, Path(token): Path<String>) -> Response {
-    let Some(profile) = by_token(&app, &token).await else {
-        return (axum::http::StatusCode::NOT_FOUND, Html("This handoff is finished or the link is wrong.")).into_response();
-    };
-    let reason = app.browsers.lock().await.get(&profile).and_then(|e| e.handoff.as_ref().map(|h| h.reason.clone())).unwrap_or_default();
-    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    Html(LIVE_PAGE.replace("{{PROFILE}}", &esc(&profile)).replace("{{REASON}}", &esc(&reason))).into_response()
-}
-
-async fn live_done(State(app): State<App>, Path(token): Path<String>) -> Response {
-    let Some(profile) = by_token(&app, &token).await else { return axum::http::StatusCode::NOT_FOUND.into_response() };
-    let mut map = app.browsers.lock().await;
-    if let Some(e) = map.get_mut(&profile) {
-        if let Some(h) = &mut e.handoff {
-            h.done = true;
-        }
-        e.browser.stop_vnc();
-        e.touched = Instant::now();
+/// Another tailnet user (Tailscale Serve sets this header for them) may not open live views.
+/// Requests from this machine itself carry no header; local users are trusted (README).
+async fn allowed(headers: &HeaderMap) -> bool {
+    match headers.get("tailscale-user-login").and_then(|v| v.to_str().ok()) {
+        None => true,
+        Some(who) => live_user().await.is_some_and(|u| u == who),
     }
+}
+
+fn denied(msg: &'static str) -> Response {
+    (StatusCode::FORBIDDEN, [(header::REFERRER_POLICY, "no-referrer")], Html(msg)).into_response()
+}
+
+async fn live_page(State(app): State<App>, headers: HeaderMap, Path(token): Path<String>) -> Response {
+    if !allowed(&headers).await {
+        return denied("Not allowed: open this from Nand's tailnet login.");
+    }
+    let Some(s) = by_token(&app, &token).await else {
+        return (StatusCode::NOT_FOUND, [(header::REFERRER_POLICY, "no-referrer")], Html("This handoff is finished, expired, or the link is wrong.")).into_response();
+    };
+    let (profile, reason) = {
+        let g = s.lock().await;
+        let live = g.as_ref().expect("checked");
+        (live.browser.profile.clone(), live.handoff.as_ref().map(|h| h.reason.clone()).unwrap_or_default())
+    };
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let page = LIVE_PAGE.replace("{{PROFILE}}", &esc(&profile)).replace("{{REASON}}", &esc(&reason));
+    ([(header::REFERRER_POLICY, "no-referrer"), (header::CACHE_CONTROL, "no-store")], Html(page)).into_response()
+}
+
+async fn live_done(State(app): State<App>, headers: HeaderMap, Path(token): Path<String>) -> Response {
+    if !allowed(&headers).await {
+        return denied("Not allowed.");
+    }
+    let Some(s) = by_token(&app, &token).await else { return StatusCode::NOT_FOUND.into_response() };
+    let mut g = s.lock().await;
+    let Some(live) = g.as_mut() else { return StatusCode::NOT_FOUND.into_response() };
+    match live.handoff.as_mut() {
+        Some(h) if h.token == token && h.state == HandoffState::Pending => h.state = HandoffState::Done,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    }
+    live.browser.stop_vnc();
+    live.touched = Instant::now();
     Json(json!({ "done": true })).into_response()
 }
 
-async fn live_ws(State(app): State<App>, Path(token): Path<String>, ws: WebSocketUpgrade) -> Response {
-    let Some(profile) = by_token(&app, &token).await else { return axum::http::StatusCode::NOT_FOUND.into_response() };
+async fn live_ws(State(app): State<App>, headers: HeaderMap, Path(token): Path<String>, ws: WebSocketUpgrade) -> Response {
+    if !allowed(&headers).await {
+        return denied("Not allowed.");
+    }
+    let Some(s) = by_token(&app, &token).await else { return StatusCode::NOT_FOUND.into_response() };
     let sock = {
-        let mut map = app.browsers.lock().await;
-        let Some(e) = map.get_mut(&profile) else { return axum::http::StatusCode::NOT_FOUND.into_response() };
-        match e.browser.vnc_socket(&app.run_dir).await {
-            Ok(s) => s,
-            Err(e) => return err(e),
+        let mut g = s.lock().await;
+        let Some(live) = g.as_mut() else { return StatusCode::NOT_FOUND.into_response() };
+        match live.browser.vnc_socket(&app.run_dir).await {
+            Ok(p) => p,
+            Err(e) => return reply(Err(e)),
         }
     };
     ws.protocols(["binary"]).on_upgrade(move |socket| async move {
         if let Ok(vnc) = tokio::net::UnixStream::connect(&sock).await {
-            pump(socket, vnc).await;
+            pump(socket, vnc).await; // ends when x11vnc is stopped (Done, expiry, cancel)
         }
     })
 }

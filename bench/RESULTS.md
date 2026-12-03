@@ -56,3 +56,6 @@ The Radeon 780M works for Chrome in Docker with `/dev/dri` (`--use-angle=gl-egl`
 
 - LinkedIn first read as `challenge`: it embeds an invisible reCAPTCHA. The detector now counts only visible check iframes.
 - Persistence: persistent and session-only cookies both survive `systemctl --user restart browserd` (graceful `Browser.close`, `KillMode=mixed`, "continue where you left off" on new profiles). Before those fixes a restart lost both.
+
+## After council review 1 (2026-12-03)
+Launch now also sets `--disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows` (agents share one window) and `--enable-unsafe-swiftshader` (WebGL exists, in software). `bx bench --runs 3`: all 7 cases 3/3 (cf-turnstile, cf-antibot, cf-background-tab, meta-ads, linkedin-ads, google-atc, webgl). Turnstile passes in a background tab too (3.1–9.3 s).

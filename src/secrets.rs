@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 
 use crate::browser::set_mode;
 
+
 fn dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/browserd/secrets")
 }
@@ -22,7 +23,8 @@ fn load(name: &str) -> Result<BTreeMap<String, String>> {
     if !p.exists() {
         return Ok(BTreeMap::new());
     }
-    Ok(toml::from_str(&std::fs::read_to_string(&p)?)?)
+    // No parse excerpt in the error: it could contain a value.
+    toml::from_str(&std::fs::read_to_string(&p)?).map_err(|_| anyhow::anyhow!("secret `{name}` is not valid TOML"))
 }
 
 /// Stores `field` of `name` from a file (the file's content, trailing newline trimmed).
@@ -32,9 +34,17 @@ pub fn set(name: &str, field: &str, file: &str) -> Result<()> {
     map.insert(field.into(), value.trim_end_matches(['\r', '\n']).into());
     std::fs::create_dir_all(dir())?;
     set_mode(&dir(), 0o700);
+    // Written 0600 to a temp file, then renamed: never a half-written or world-readable file.
     let p = path(name)?;
-    std::fs::write(&p, toml::to_string(&map)?)?;
-    set_mode(&p, 0o600);
+    let tmp = p.with_extension("tmp");
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        f.write_all(toml::to_string(&map)?.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, &p)?;
     Ok(())
 }
 

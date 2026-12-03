@@ -1,0 +1,3 @@
+url = "https://example.com"
+pass_js = "!!document.createElement('canvas').getContext('webgl')"
+note = "WebGL exists (software, no GPU)"

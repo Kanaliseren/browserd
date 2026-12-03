@@ -1,6 +1,6 @@
 # browserd (`bx`)
 
-Signed-in browsers on riz-server for every agent (Claude Code, Codex, T3 threads). Real Google Chrome, headful on its own Xvfb display, on persistent profiles; agents drive it with [`agent-browser`](https://github.com/vercel-labs/agent-browser) over CDP. When a page needs a human (bot check, login, 2FA, passkey), `bx handoff` gives Nand a tailnet-only live view (noVNC) and `bx wait` resumes when he presses Done.
+Signed-in browsers on riz-server for every agent (Claude Code, Codex, T3 threads). Real Google Chrome, headful on its own Xvfb display, on persistent profiles; agents drive it with [`agent-browser`](https://github.com/vercel-labs/agent-browser) over CDP through `bx ab`. When a page needs a human (bot check, login, 2FA, passkey), `bx handoff` gives Nand a tailnet-only live view (noVNC) and `bx wait` resumes when he presses Done.
 
 How agents use it: [skill/browser/SKILL.md](skill/browser/SKILL.md) (installed as the `browser` skill for Claude and Codex).
 
@@ -15,13 +15,13 @@ The CDP client doesn't matter on the benched sites (Stagehand and agent-browser 
 ## Parts
 | Path | What |
 |---|---|
-| `src/browser.rs` | Launch: Xvfb + Chrome flags + TZ, x11vnc for handoffs, the challenge detector |
-| `src/daemon.rs` | `bx serve`: control API on a 0600 unix socket, live view on 127.0.0.1:7651, idle reaper |
-| `src/bench.rs` | `bx bench`: runs `sites/*.toml` through the same launch |
+| `src/browser.rs` | Launch: Xvfb (`-displayfd`) + Chrome flags + TZ, stable CDP port per profile, x11vnc for handoffs, the challenge detector |
+| `src/daemon.rs` | `bx serve`: control API on a 0600 unix socket, live view on 127.0.0.1:7651, idle reaper, handoffs (30 min TTL) |
+| `src/bench.rs` | `bx bench`: runs `sites/*.toml` through the same launch; signed-in cases run in the service's browser |
 | `src/secrets.rs` | `bx secret`, `bx totp`: 0600 TOML files in `~/.config/browserd/secrets` |
 | `sites/` | One file per site case |
 | `bench/probe/` | Python engine-comparison matrix (Patchright, Camoufox, nodriver, Playwright); diagnostics only |
-| `ops/` | systemd unit, Chrome updater |
+| `ops/` | systemd unit, Chrome updater + weekly timer |
 
 ## Install / operate
 ```bash
@@ -31,14 +31,16 @@ systemctl --user enable --now browserd
 tailscale serve --bg --https=8446 http://127.0.0.1:7651   # live view, tailnet only
 ln -sfn ~/agent-browser/skill/browser ~/.agents/skills/browser
 ln -sfn ~/agent-browser/skill/browser ~/.claude/skills/browser
-ops/update-chrome.sh                              # update Chrome; keeps the old one if the bench fails
+ln -sf ~/agent-browser/ops/update-chrome.{service,timer} ~/.config/systemd/user/
+systemctl --user enable --now update-chrome.timer  # weekly; new Chrome is benched before real profiles see it
 ```
 Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked at `~/.local/opt/google-chrome` (or `BX_CHROME`).
 
-Settings (env on the service): `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_CHROME`.
+Settings (env on the service): `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_HANDOFF_MIN` (30), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_LIVE_URL`, `BX_LIVE_USER`, `BX_CHROME`.
 
-Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), secrets in `~/.config/browserd/secrets` (0600).
+Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), Chrome logs in `…/browserd/logs`, bench rows in `…/browserd/bench.jsonl`, secrets in `~/.config/browserd/secrets` (0600).
 
 ## Known limits
-- Chrome's CDP port and the X displays are reachable by other local users on this host. Fine while only trusted users have shells here.
-- No GPU: Chrome on Xvfb exposes no WebGL. The iGPU works via `/dev/dri` (bench/RESULTS.md) if a site needs it.
+- Chrome's CDP port, the X displays and 127.0.0.1:7651 are reachable by other local users on this host. Fine while only trusted users have shells here. Over the tailnet, live views refuse any login but the machine owner's.
+- No GPU: WebGL is SwiftShader (software). The iGPU works via `/dev/dri` (bench/RESULTS.md) if a site needs real WebGL.
+- One window, no window manager: OAuth popups open as separate windows; add a bench case when one breaks.

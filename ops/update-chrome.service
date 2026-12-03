@@ -1,0 +1,7 @@
+[Unit]
+Description=Update bx's Google Chrome if the bench passes
+
+[Service]
+Type=oneshot
+ExecStart=%h/agent-browser/ops/update-chrome.sh
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin

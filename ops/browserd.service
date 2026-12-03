@@ -1,14 +1,14 @@
 # User service: systemctl --user enable --now browserd (see README).
 [Unit]
 Description=browserd: signed-in browsers for agents (bx)
-After=network-online.target
+
 
 [Service]
 ExecStart=%h/.local/bin/bx serve
 Restart=on-failure
 RestartSec=3
 # bx closes every Chrome gracefully on SIGTERM so profiles are flushed.
-TimeoutStopSec=60
+TimeoutStopSec=90
 # Only bx gets SIGTERM; it closes Chrome itself (a SIGTERMed Chrome may skip flushing cookies).
 KillMode=mixed
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin

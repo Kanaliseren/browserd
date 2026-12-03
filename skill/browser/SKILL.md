@@ -5,53 +5,52 @@ description: Open and use web pages in a real, signed-in Google Chrome on riz-se
 
 # Browser (bx)
 
-`bx` runs headful Google Chrome on riz-server with persistent profiles that stay signed in and pass bot checks (Cloudflare, Meta, LinkedIn, Google). You drive it with `agent-browser` over CDP. Plain `curl`/fetch is fine for pages without checks; use this when they fail or a login is needed.
+`bx` runs headful Google Chrome on riz-server with persistent profiles that stay signed in and pass bot checks (Cloudflare, Meta, LinkedIn, Google). You drive it through `bx ab`, a wrapper around [agent-browser](https://agent-browser.dev). Plain fetch is fine for pages without checks; use this when they fail or a login is needed.
 
 ## Use it
 
 ```bash
-P=$(bx port)                                   # starts the `default` profile if needed
-S=$(agent-browser session id --scope worktree --prefix web)
-AB="agent-browser --cdp $P --session $S --pin-tab"
-$AB tab new https://example.com                # your own tab; never drive other agents' tabs
-$AB snapshot -i                                # refs like @e3
-$AB click @e3 ; $AB fill @e5 "text" ; $AB get text body
-bx check                                       # each tab: ok | challenge | blocked
-$AB tab close ; $AB close                      # when done (Chrome keeps running)
+bx session                                        # once per task: prints e.g. web-1a2b3c4d
+bx ab -s web-1a2b3c4d -- tab new https://example.com   # your own tab
+bx ab -s web-1a2b3c4d -- snapshot -i              # refs like @e3
+bx ab -s web-1a2b3c4d -- click @e3
+bx ab -s web-1a2b3c4d -- fill @e5 "text"
+bx ab -s web-1a2b3c4d -- get text body
+bx check                                          # every tab: ok | challenge | blocked
+bx ab -s web-1a2b3c4d -- tab close                # when done
+bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps running
 ```
 
-- Run `agent-browser skills get core` once for the full command set. Always pass `--cdp $P` and `--pin-tab`; never `agent-browser open` without `--cdp` (that launches a separate, detectable browser).
-- Profile `default` is Nand's identity, shared by all agents, and keeps his sign-ins. Use `-p <name>` (`bx port -p work2`) only for a second account on the same site.
-- Never launch your own Chrome, Playwright or Puppeteer browser for this, and never add `--enable-automation`: that is what gets caught.
+- Write your session name literally into every command: shell variables don't survive between tool calls. Never reuse another agent's name.
+- Everything after `--` is agent-browser; `agent-browser skills get core` documents it. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
+- Profile `default` is Nand's identity, shared by all agents, and keeps his sign-ins. Use `bx ab -p <name> …` only for a second account on the same site.
+- Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
+- `tab_gone` or a connection error: run `bx ab -s <name> -- tab new <url>` again.
 
 ## Human checks, logins, 2FA, passkeys
 
-When `bx check` says `challenge`, a login needs Nand, or a passkey or 2FA prompt appears:
+`bx check` reports `challenge` by matching text, so confirm with a snapshot. When a check, login, 2FA or passkey prompt needs Nand:
 
-1. `bx handoff --reason "<what Nand should do>"` prints a live-view URL (Tailscale only).
-2. Send that URL to Nand in your reply now, with one line on what to do. He takes over the real browser and presses Done.
-3. `bx wait` blocks up to 9 minutes and returns `"handoff": "done"` or `"pending"`. Call it again while pending.
-4. Continue. The profile keeps the session, so this should be rare.
+1. `bx handoff --url "<your tab's URL from: bx ab -s <name> -- get url>" --reason "<what Nand should do>"` prints a live-view link (tailnet only, expires in 30 min). It brings your tab to the front.
+2. Show Nand the link immediately, in a message that stays visible: in T3 call `send_to_user`; otherwise end your reply with it. As a subagent, return it to your parent.
+3. `bx wait` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: hand off again).
+4. If another agent's handoff is open on the profile, `bx handoff` says so: `bx wait`, then retry.
 
-Don't try to solve CAPTCHAs or bot checks yourself; hand them off.
+The profile keeps the session afterwards, so this should be rare. Don't try to solve CAPTCHAs or bot checks yourself; hand them off.
 
 ## Stored logins
 
-- `bx secret list` shows what exists (names and fields, no values).
-- To fill: `$AB fill @e5 "$(bx secret get meta password)"`. A 2FA code: `bx totp meta`.
-- Only ask Nand for a login when a page needs one: T3 `request_secret` with `delivery: "file"` (one field each: username, password, totp seed if he has one), then `bx secret set <site> <field> --file <path>` and delete the file.
+- `bx secret list`: names and fields, no values.
+- Fill: `bx ab -s <name> -- fill @e5 "$(bx secret get meta password)"`. 2FA code: `bx totp meta`.
+- Ask Nand for a login only when a page needs one: T3 `request_secret` with `delivery: "file"`, one field each (username, password, totp seed if he has one). Then `bx secret set <site> <field> --file <path>` and delete the file.
 - Never print secret values in chat, logs, commits or screenshots.
 
 ## A site blocks us
 
-Nand may hand you a URL that fails. Fix it so it stays fixed:
-
-1. Add `sites/<name>.toml` in `/home/nand/agent-browser` (`url`, plus `pass` regex or `pass_js`; copy an existing case).
-2. `bx bench <name>` reproduces it through the real launch path.
-3. Change the launch (`src/browser.rs`) or detector until it passes; rebuild with `cargo install --path . --root ~/.local` and `systemctl --user restart browserd`.
-4. `bx bench` (all cases) must still pass. Commit the case, the fix and the result. Read the repo's AGENTS.md first.
+When Nand hands you a URL that fails, make it a bench case and fix it so it stays fixed. Follow `/home/nand/agent-browser/AGENTS.md` (case file in `sites/`, `bx bench <name>`, fix the launch, full `bx bench` passes, commit).
 
 ## Trouble
 
-- `service not running`: `systemctl --user restart browserd`; logs: `journalctl --user -u browserd -n 50`.
-- `4 browsers already open`: `bx list`, then `bx stop -p <name>` one you own.
+- `service not running`: `systemctl --user start browserd`; logs: `journalctl --user -u browserd -n 50`.
+- Restarting or stopping closes every agent's browser: check `bx list` first and prefer waiting.
+- `browsers already open`: `bx list`, then `bx stop -p <name>` only for a profile you started.

@@ -1,14 +1,16 @@
 //! `bx bench`: every site case in `sites/` through the same launch path the service uses.
-//! A fresh profile per run unless the case names one (signed-in checks).
+//! Fresh cases launch their own browser on a throwaway profile; signed-in cases (`profile = …`)
+//! run in a new tab of the service's browser for that profile, never a second Chrome on it.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::browser::{Browser, DETECT, data_dir};
+use crate::cdp::Cdp;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,8 +20,11 @@ struct Case {
     pass: Option<String>,
     /// Or a JS expression that must be truthy.
     pass_js: Option<String>,
-    /// Run on this persistent profile instead of a fresh one (to check a sign-in still holds).
+    /// Run on this persistent profile (through the service) to check a sign-in still holds.
     profile: Option<String>,
+    /// Run in a background tab (another tab in front), as when agents share a window.
+    #[serde(default)]
+    background: bool,
     #[serde(default)]
     note: String,
 }
@@ -28,7 +33,8 @@ pub fn sites_dir() -> PathBuf {
     std::env::var("BX_SITES").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/sites")))
 }
 
-pub async fn run(names: Vec<String>, runs: u32) -> Result<bool> {
+pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool) -> Result<bool> {
+    anyhow::ensure!(runs >= 1, "--runs must be at least 1");
     let dir = sites_dir();
     let mut cases: Vec<(String, Case)> = vec![];
     for entry in std::fs::read_dir(&dir).with_context(|| format!("no sites dir {}", dir.display()))? {
@@ -38,14 +44,20 @@ pub async fn run(names: Vec<String>, runs: u32) -> Result<bool> {
             continue;
         }
         let case: Case = toml::from_str(&std::fs::read_to_string(&path)?).with_context(|| format!("{}", path.display()))?;
+        anyhow::ensure!(case.pass.is_some() || case.pass_js.is_some(), "{}: needs `pass` or `pass_js`", path.display());
+        if fresh_only && case.profile.is_some() {
+            continue;
+        }
         cases.push((name, case));
     }
     cases.sort_by(|a, b| a.0.cmp(&b.0));
     anyhow::ensure!(!cases.is_empty(), "no matching cases in {}", dir.display());
 
-    let results = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/bench/results/bx.jsonl"));
+    // Results stay out of the repo; copy notable ones into bench/RESULTS.md by hand.
+    let results = data_dir().join("bench.jsonl");
+    std::fs::create_dir_all(data_dir())?;
     let mut all_pass = true;
-    println!("{:<22} {:<8} {}", "case", "result", "runs (state, seconds)");
+    println!("{:<22} {:<8} runs (state, seconds)", "case", "result");
     for (name, case) in &cases {
         let mut cells = vec![];
         let mut passed = 0;
@@ -71,43 +83,54 @@ pub async fn run(names: Vec<String>, runs: u32) -> Result<bool> {
 }
 
 async fn one(case: &Case) -> Result<(String, f64, String)> {
-    let (dir, temp) = match &case.profile {
-        Some(p) => (data_dir().join("profiles").join(p), false),
-        None => (std::env::temp_dir().join(format!("bx-bench-{}", std::process::id())), true),
-    };
-    if temp {
-        let _ = std::fs::remove_dir_all(&dir);
+    if let Some(profile) = &case.profile {
+        let v = crate::call("POST", "/start", json!({ "profile": profile })).await?;
+        let cdp = Cdp::connect(v["ws"].as_str().context("no ws")?).await?;
+        let t = cdp.call("Target.createTarget", json!({ "url": "about:blank", "background": true }), None).await?;
+        let id = t["targetId"].as_str().context("no target")?.to_string();
+        let r = drive(&cdp, &id, case).await;
+        let _ = cdp.call("Target.closeTarget", json!({ "targetId": id }), None).await;
+        return r;
     }
-    let browser = Browser::launch("bench", &dir).await?;
-    let result = drive(&browser, case).await;
-    browser.close().await;
-    if temp {
-        let _ = std::fs::remove_dir_all(&dir);
+    let dir = std::env::temp_dir().join(format!("bx-bench-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let r = async {
+        let browser = Browser::launch("bench", &dir).await?;
+        let mut id = browser.cdp.pages().await?.first().and_then(|p| p["targetId"].as_str().map(String::from)).context("no tab")?;
+        if case.background {
+            let t = browser.cdp.call("Target.createTarget", json!({ "url": "about:blank", "background": true }), None).await?;
+            id = t["targetId"].as_str().context("no target")?.to_string();
+        }
+        let r = drive(&browser.cdp, &id, case).await;
+        browser.close().await;
+        r
     }
-    result
+    .await;
+    let _ = std::fs::remove_dir_all(&dir);
+    r
 }
 
-async fn drive(browser: &Browser, case: &Case) -> Result<(String, f64, String)> {
-    let cdp = &browser.cdp;
+async fn drive(cdp: &Cdp, id: &str, case: &Case) -> Result<(String, f64, String)> {
     let chrome = cdp.call("Browser.getVersion", json!({}), None).await?["product"].as_str().unwrap_or_default().to_string();
-    let page = cdp.pages().await?.into_iter().next().context("no tab")?;
-    let id = page["targetId"].as_str().unwrap_or_default().to_string();
     let a = cdp.call("Target.attachToTarget", json!({ "targetId": id, "flatten": true }), None).await?;
     let session = a["sessionId"].as_str().context("no session")?.to_string();
     let t0 = Instant::now();
-    cdp.call("Page.navigate", json!({ "url": case.url }), Some(&session)).await?;
+    let nav: Result<Value> = cdp.call("Page.navigate", json!({ "url": case.url }), Some(&session)).await;
     let _ = cdp.call("Target.detachFromTarget", json!({ "sessionId": session }), None).await;
+    if let Some(e) = nav?["errorText"].as_str() {
+        bail!("navigation failed: {e}");
+    }
 
     let pass = match (&case.pass, &case.pass_js) {
         (_, Some(js)) => js.clone(),
         (Some(re), None) => format!("new RegExp({}, 'i').test(document.body ? document.body.innerText : '')", serde_json::to_string(re)?),
-        (None, None) => "true".into(),
+        (None, None) => unreachable!("checked when loading"),
     };
     let probe = format!("(() => {{ const s = {DETECT}; if (s !== 'ok') return s; try {{ return ({pass}) ? 'pass' : 'wait'; }} catch (e) {{ return 'wait'; }} }})()");
     let mut state = "wait".to_string();
     while t0.elapsed() < Duration::from_secs(45) {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        state = cdp.eval(&id, &probe).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or("wait".into());
+        state = cdp.eval(id, &probe).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or("wait".into());
         if state == "pass" {
             break;
         }
