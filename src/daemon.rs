@@ -411,7 +411,7 @@ async fn tabs(app: &App, profile: &str, deadline: Instant, only: Option<String>)
     tokio::spawn(scan(cdp, deadline, only)).await?
 }
 
-/// Tab states, with URLs cut to origin + path: other agents' tabs may hold tokens in the query.
+/// Tab states with only each URL's origin: other agents' tabs may hold tokens or private pages.
 async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant, only: Option<String>) -> Result<Value> {
     let mut out = vec![];
     for p in cdp.pages().await? {
@@ -424,15 +424,21 @@ async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant, only: Option<String>
         let state = if left.is_zero() { None } else { cdp.eval(id, DETECT, left).await.ok() }
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or("unknown".into());
-        let url = p["url"].as_str().unwrap_or_default();
-        let url = url.split(['?', '#']).next().unwrap_or_default();
-        out.push(json!({ "url": url, "title": p["title"], "state": state }));
+        out.push(json!({ "origin": origin(p["url"].as_str().unwrap_or_default()), "state": state }));
     }
     Ok(json!(out))
 }
 
+/// `https://host:port` for web URLs, else just the scheme (`data:`, `about:`, `chrome:`).
+fn origin(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) => format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or_default()),
+        None => url.split(':').next().map(|s| format!("{s}:")).unwrap_or_default(),
+    }
+}
+
 async fn check(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    reply(tabs(&app, &r.profile, Instant::now() + Duration::from_secs(20), None).await.map(|t| json!({ "profile": r.profile, "tabs": t })))
+    reply(tabs(&app, &r.profile, Instant::now() + Duration::from_secs(20), r.target.clone()).await.map(|t| json!({ "profile": r.profile, "tabs": t })))
 }
 
 async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
@@ -492,8 +498,9 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     reply(res)
 }
 
-/// While handoff `id` is pending, keeps its tab in front of tabs other agents open (Nand's view is
-/// the whole screen). Popups opened by that tab itself (OAuth, passkey) are left in front.
+/// While handoff `id` is pending, keeps its tab in front of tabs other agents open or select (Nand's
+/// view is the whole screen), within a second. Popups and tabs that tab opened itself (OAuth,
+/// passkey, links) are left in front.
 async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, mut known: std::collections::HashSet<String>) {
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
@@ -509,6 +516,12 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
             if known.insert(tid.to_string()) && p["openerId"] != target.as_str() {
                 intruder = true;
             }
+        }
+        // Another agent selected an existing tab: the handoff tab is hidden, and no tab it opened
+        // itself (a target=_blank link Nand followed) explains that.
+        if !intruder && !pages.iter().any(|p| p["openerId"] == target.as_str()) {
+            let vis = cdp.eval(&target, "document.visibilityState", Duration::from_secs(2)).await;
+            intruder = vis.is_ok_and(|v| v == "hidden");
         }
         if intruder {
             let _ = cdp.call("Target.activateTarget", json!({ "targetId": target }), None).await;
@@ -576,7 +589,12 @@ async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
         if state != "pending" || Instant::now() + scan >= until {
             // Only the handoff's own tab: the agent needs its state, not other agents' URLs.
             let tab = match target {
-                Some(t) => tabs(&app, &r.profile, Instant::now() + scan, Some(t)).await.ok().and_then(|v| v.get(0).cloned()),
+                // The whole scan, lock included, ends by the deadline (the scan task detaches cleanly).
+                Some(t) => tokio::time::timeout_at(until.into(), tabs(&app, &r.profile, Instant::now() + scan, Some(t)))
+                    .await
+                    .ok()
+                    .and_then(|r| r.ok())
+                    .and_then(|v| v.get(0).cloned()),
                 None => None,
             };
             return reply(Ok(json!({ "profile": r.profile, "handoff": state, "tab": tab })));

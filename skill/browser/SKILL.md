@@ -16,20 +16,20 @@ bx ab -s web-1a2b3c4d -- snapshot -i              # refs like @e3
 bx ab -s web-1a2b3c4d -- click @e3
 bx ab -s web-1a2b3c4d -- fill @e5 "text"
 bx ab -s web-1a2b3c4d -- get text body
-bx check                                          # every tab: ok | challenge | blocked
+bx check -s web-1a2b3c4d                          # your tab: ok | challenge | blocked
 bx ab -s web-1a2b3c4d -- tab close                # when done
 bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps running
 ```
 
 - Write your session name literally into every command: shell variables don't survive between tool calls. Never reuse another agent's name.
 - Everything after `--` is agent-browser; `agent-browser skills get core` documents it. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
-- Profile `default` is Nand's identity, shared by all agents, and keeps his sign-ins. Use `bx ab -p <name> …` only for a second account on the same site.
+- Profile `default` is Nand's identity, shared by all agents, and keeps his sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
 - `tab_gone` (the browser restarted): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` keeps failing. Use `tab new` only after `tab_gone`.
 
 ## Human checks, logins, 2FA, passkeys
 
-`bx check` reports `challenge` by matching text, so confirm with a snapshot. When a check, login, 2FA or passkey prompt needs Nand:
+`bx check -s <name>` reports `challenge` by matching text, so confirm with a snapshot. When a check, login, 2FA or passkey prompt needs Nand:
 
 1. `bx handoff -s <name> --reason "<what Nand should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It keeps your tab in front for Nand until he's done.
 2. Show Nand the link immediately, in a message that stays visible: in T3 call `send_to_user`; otherwise end your reply with it. As a subagent, return it to your parent.

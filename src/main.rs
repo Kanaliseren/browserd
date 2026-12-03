@@ -41,8 +41,14 @@ enum Cmd {
     Start(P),
     /// Start if needed and print only the CDP port (stable per profile).
     Port(P),
-    /// Each tab's URL, title and state: ok, challenge (human check) or blocked.
-    Check(P),
+    /// Your tab's state (with -s), or every tab's: ok, challenge (human check) or blocked.
+    Check {
+        #[command(flatten)]
+        p: P,
+        /// Your session: only its tab.
+        #[arg(short, long)]
+        session: Option<String>,
+    },
     /// Open a live-view link for Nand (login, 2FA, human check). Prints the URL.
     Handoff {
         #[command(flatten)]
@@ -150,7 +156,13 @@ async fn run() -> Result<()> {
             println!("{}", v["port"]);
             return Ok(());
         }
-        Cmd::Check(p) => call("POST", "/check", json!({ "profile": p.profile })).await?,
+        Cmd::Check { p, session } => {
+            let target = match &session {
+                Some(s) => Some(session_tab(&p.profile, s).await?),
+                None => None,
+            };
+            call("POST", "/check", json!({ "profile": p.profile, "target": target })).await?
+        }
         Cmd::Handoff { p, reason, session, url, cancel, id } => {
             let target = match (&session, cancel) {
                 (Some(s), false) => Some(session_tab(&p.profile, s).await?),

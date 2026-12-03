@@ -126,7 +126,8 @@ async fn drive(cdp: &Cdp, id: &str, case: &Case) -> Result<(String, f64, String)
         (Some(re), None) => format!("new RegExp({}, 'i').test(document.body ? document.body.innerText : '')", serde_json::to_string(re)?),
         (None, None) => unreachable!("checked when loading"),
     };
-    let probe = format!("(() => {{ const s = {DETECT}; if (s !== 'ok') return s; try {{ return ({pass}) ? 'pass' : 'wait'; }} catch (e) {{ return 'wait'; }} }})()");
+    // The case's own assertion decides; the detector only explains a failure.
+    let probe = format!("(() => {{ try {{ if ({pass}) return 'pass'; }} catch (e) {{}} const s = {DETECT}; return s === 'ok' ? 'wait' : s; }})()");
     let mut state = "wait".to_string();
     while t0.elapsed() < Duration::from_secs(45) {
         tokio::time::sleep(Duration::from_secs(1)).await;
