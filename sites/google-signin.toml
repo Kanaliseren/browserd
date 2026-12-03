@@ -1,0 +1,5 @@
+# Nand's Google sign-in on profile `default` still holds (read-only: opens the account page).
+url = "https://myaccount.google.com/"
+pass_js = "location.host === 'myaccount.google.com' && !!document.querySelector('a[href*=\"SignOutOptions\"], a[aria-label*=\"Google Account\"], img[src*=\"googleusercontent\"]')"
+profile = "default"
+note = "Google account stays signed in (profile default)"

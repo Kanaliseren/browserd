@@ -62,3 +62,10 @@ Launch now also sets `--disable-renderer-backgrounding --disable-background-time
 
 ## After council review 3 (2026-12-03)
 Chrome's stderr is now a pipe read by bx (DevTools URL from the child itself) instead of a log file. `bx bench --runs 3`: 6 cases 3/3, cf-antibot 2/3. A/B on cf-antibot, alternating the previous and new binary 4×3 runs: old 11/12, new 11/12. Cloudflare's antibot page occasionally challenges a burst of fresh profiles from one IP; it isn't a launch regression. Treat a single cf-antibot miss in a burst as noise; two misses in 3 runs as a real failure.
+
+## First signed-in case (2026-12-03)
+Nand signed into Google on profile `default` through the live view. `google-signin` (myaccount.google.com shows the signed-in account) passes 3/3, also right after `systemctl --user restart browserd`, so the session survives restarts; the same check fails on a fresh profile (0/1), so it really asserts the sign-in.
+
+Live-view gotcha found on the way: riz-server is a tagged Tailscale node (`tag:riz-server`), so its "owner" is the tag and live views refused Nand. `BX_LIVE_USER` is now set (README); a tagged node no longer guesses an owner.
+
+x11vnc leak: each killed x11vnc left 62 SysV shm segments; a day of handoff tests exhausted the 4096 limit and x11vnc couldn't start. Orphans removed; x11vnc runs with `-noshm`; bench/handoff/run.sh fails on any leak.
