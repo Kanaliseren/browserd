@@ -1,0 +1,8 @@
+{"engine": "patchright-chrome-xvfb", "site": "cf-turnstile", "run": 0, "state": "pass", "secs": 4.1, "err": null, "persistent": false, "ts": 1796316956}
+{"engine": "camoufox-xvfb", "site": "cf-turnstile", "run": 0, "state": "pass", "secs": 3.8, "err": null, "persistent": false, "ts": 1796316968}
+{"engine": "nodriver-chrome-xvfb", "site": "cf-turnstile", "run": 0, "state": "pass", "secs": 7.4, "err": null, "persistent": false, "ts": 1796316977}
+{"engine": "patchright-chrome-xvfb", "site": "nowsecure", "run": 0, "state": "wait", "secs": 46.3, "err": null, "persistent": false, "ts": 1796317034}
+{"engine": "patchright-chrome-xvfb", "site": "meta-ads", "run": 0, "state": "pass", "secs": 4.1, "err": null, "persistent": false, "ts": 1796317038}
+{"engine": "patchright-chrome-xvfb", "site": "linkedin-ads", "run": 0, "state": "pass", "secs": 2.1, "err": null, "persistent": false, "ts": 1796317043}
+{"engine": "patchright-chrome-xvfb", "site": "google-atc", "run": 0, "state": "pass", "secs": 2.1, "err": null, "persistent": false, "ts": 1796317047}
+{"engine": "nodriver-chrome-xvfb", "site": "cf-antibot", "run": 0, "state": "pass", "secs": 9.1, "err": null, "fp": {"webdriver": false, "chrome": "object", "plugins": 5, "gl": "", "tz": "Europe/Amsterdam", "langs": ["en-US", "en"], "ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36"}, "persistent": false, "ts": 1796317084}
