@@ -9,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>;
@@ -20,6 +20,8 @@ pub struct Cdp {
     next_id: AtomicU64,
     /// Set when the socket ends (Chrome exited), so calls fail at once instead of timing out.
     closed: Arc<AtomicBool>,
+    /// CDP events (messages without an id), for whoever subscribed.
+    events: broadcast::Sender<Value>,
 }
 
 /// Removes a call's reply slot however the call ends, including when its future is dropped.
@@ -45,12 +47,16 @@ impl Cdp {
                 }
             }
         });
-        let (p, c) = (pending.clone(), closed.clone());
+        let (events, _) = broadcast::channel(256);
+        let (p, c, ev) = (pending.clone(), closed.clone(), events.clone());
         tokio::spawn(async move {
             while let Some(Ok(msg)) = stream.next().await {
                 let Message::Text(text) = msg else { continue };
                 let Ok(v) = serde_json::from_str::<Value>(&text) else { continue };
-                let Some(id) = v.get("id").and_then(Value::as_u64) else { continue };
+                let Some(id) = v.get("id").and_then(Value::as_u64) else {
+                    let _ = ev.send(v);
+                    continue;
+                };
                 let tx = p.lock().unwrap().remove(&id);
                 if let Some(tx) = tx {
                     let _ = tx.send(match v.get("error") {
@@ -64,7 +70,12 @@ impl Cdp {
                 let _ = tx.send(Err(anyhow!("CDP connection closed")));
             }
         });
-        Ok(Arc::new(Cdp { out, pending, next_id: AtomicU64::new(1), closed }))
+        Ok(Arc::new(Cdp { out, pending, next_id: AtomicU64::new(1), closed, events }))
+    }
+
+    /// Events from now on (`Target.targetCreated` needs `Target.setDiscoverTargets` first).
+    pub fn events(&self) -> broadcast::Receiver<Value> {
+        self.events.subscribe()
     }
 
     pub async fn call(&self, method: &str, params: Value, session: Option<&str>) -> Result<Value> {

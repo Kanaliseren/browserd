@@ -22,9 +22,9 @@ struct Case {
     pass_js: Option<String>,
     /// Run on this persistent profile (through the service) to check a sign-in still holds.
     profile: Option<String>,
-    /// Run in a background tab (another tab in front), as when agents share a window.
-    #[serde(default)]
-    background: bool,
+    /// Run in a background tab (another tab in front), as when agents share a window. Signed-in
+    /// cases default to true (they share Nand's window); set false to run in front.
+    background: Option<bool>,
     #[serde(default)]
     note: String,
 }
@@ -86,7 +86,7 @@ async fn one(case: &Case) -> Result<(String, f64, String)> {
     if let Some(profile) = &case.profile {
         let v = crate::call("POST", "/start", json!({ "profile": profile })).await?;
         let cdp = Cdp::connect(v["ws"].as_str().context("no ws")?).await?;
-        let t = cdp.call("Target.createTarget", json!({ "url": "about:blank", "background": true }), None).await?;
+        let t = cdp.call("Target.createTarget", json!({ "url": "about:blank", "background": case.background.unwrap_or(true) }), None).await?;
         let id = t["targetId"].as_str().context("no target")?.to_string();
         let r = drive(&cdp, &id, case).await;
         let _ = cdp.call("Target.closeTarget", json!({ "targetId": id }), None).await;
@@ -97,7 +97,7 @@ async fn one(case: &Case) -> Result<(String, f64, String)> {
     let r = async {
         let browser = Browser::launch("bench", &dir).await?;
         let mut id = browser.cdp.pages().await?.first().and_then(|p| p["targetId"].as_str().map(String::from)).context("no tab")?;
-        if case.background {
+        if case.background.unwrap_or(false) {
             let t = browser.cdp.call("Target.createTarget", json!({ "url": "about:blank", "background": true }), None).await?;
             id = t["targetId"].as_str().context("no target")?.to_string();
         }

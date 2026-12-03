@@ -121,7 +121,9 @@ impl Browser {
             // No TCP port (IPv4: -rfbport 0, IPv6: -rfbportv6 -1): the only way in is the socket in
             // our 0700 run dir. Otherwise x11vnc 0.9.17 listens on [::]:5900 with no password
             // (-no6 and -noipv6 don't stop it).
-            .args(["-rfbport", "0", "-rfbportv6", "-1", "-forever", "-shared", "-nopw", "-quiet", "-noxdamage", "-nossl"])
+            // -noshm: x11vnc's SysV segments (62 per run) leak whenever it's killed, and the
+            // system-wide limit (4096) once ran out after a day of handoffs, so x11vnc couldn't start.
+            .args(["-rfbport", "0", "-rfbportv6", "-1", "-noshm", "-forever", "-shared", "-nopw", "-quiet", "-noxdamage", "-nossl"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true)

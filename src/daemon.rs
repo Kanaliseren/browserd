@@ -485,8 +485,9 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             // A fresh x11vnc, so no viewer of an earlier handoff stays connected to this screen.
             live.browser.stop_vnc();
         }
-        // The agent's tab goes to the front, so Nand sees the right page.
-        if let Some(id) = &target {
+        // The agent's tab goes to the front, so Nand sees the right page. A repeat call leaves the
+        // screen alone: Nand may be in a popup of that tab by now.
+        if let (Some(id), false) = (&target, repeat) {
             live.browser.cdp.call("Target.activateTarget", json!({ "targetId": id }), None).await?;
         }
         live.browser.vnc_socket(&run_dir).await?;
@@ -517,57 +518,81 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
 }
 
 /// While handoff `id` is pending, keeps Nand's tabs in front of tabs other agents open or select
-/// (his view is the whole screen), within ~0.3 s. His tabs: the handoff tab, tabs he opens
-/// himself (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL), and
-/// every tab or popup those opened. When none of his is in front (visible and holding the keyboard),
-/// the one he was last on comes back.
+/// (his view is the whole screen). His tabs: the handoff tab, tabs he opens himself (ctrl+T starts
+/// on the new-tab page; agents' tabs start on about:blank or a URL), and every tab or popup those
+/// opened. A new tab is classified from Chrome's `targetCreated` event (its first URL and opener)
+/// and an agent's is answered at once; every 0.3 s, if none of his tabs is in front (visible and
+/// holding the keyboard), the one he was last on comes back.
 async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, mut known: std::collections::HashSet<String>) {
+    let mut events = cdp.events();
+    let _ = cdp.call("Target.setDiscoverTargets", json!({ "discover": true }), None).await;
     let mut family = vec![target.clone()];
     let mut last = target;
+    let mut tick = tokio::time::interval(Duration::from_millis(300));
     loop {
-        // Short: until his tab is back, his input would reach the other agent's tab.
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut intruder = false;
+        let mut sweep = false;
+        tokio::select! {
+            ev = events.recv() => match ev {
+                Ok(v) if v["method"] == "Target.targetCreated" && v["params"]["targetInfo"]["type"] == "page" => {
+                    let info = &v["params"]["targetInfo"];
+                    let tid = info["targetId"].as_str().unwrap_or_default().to_string();
+                    if known.insert(tid.clone()) {
+                        let his = info["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o))
+                            || matches!(info["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"));
+                        if his {
+                            // ctrl+T puts the keyboard in the address bar, so the new page never
+                            // reports focus: it's the one he's on until another of his has the keyboard.
+                            family.push(tid.clone());
+                            last = tid;
+                        } else {
+                            intruder = true;
+                        }
+                    }
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                _ => continue,
+            },
+            _ = tick.tick() => sweep = true,
+        }
         let Some(s) = existing(&app, &profile) else { return };
         let pending = s.lock().await.as_ref().and_then(|l| l.handoff.as_ref()).is_some_and(|h| h.id == id && state_name(h) == "pending");
         if !pending {
             return;
         }
-        let Ok(pages) = cdp.pages().await else { return };
-        // Another agent's new tab raises the main window, possibly over his popup, even where his
-        // popup keeps the keyboard: raise his tab again whenever one appears.
-        let mut intruder = false;
-        for p in &pages {
-            let tid = p["targetId"].as_str().unwrap_or_default();
-            let his = p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o))
-                || matches!(p["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"));
-            if known.insert(tid.to_string()) {
-                if his {
-                    // ctrl+T puts the keyboard in the address bar, so the new page never reports
-                    // focus: count it as the one he's on until another of his tabs has the keyboard.
-                    family.push(tid.to_string());
-                    last = tid.to_string();
-                } else {
-                    intruder = true;
+        if sweep {
+            let Ok(pages) = cdp.pages().await else { return };
+            // Tabs the event stream missed (it can lag) are treated like any unknown tab.
+            for p in &pages {
+                if let Some(tid) = p["targetId"].as_str() {
+                    if known.insert(tid.to_string()) && !p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o)) {
+                        intruder = true;
+                    } else if p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o)) && !family.iter().any(|f| f == tid) {
+                        family.push(tid.to_string());
+                    }
+                }
+            }
+            family.retain(|f| pages.iter().any(|p| p["targetId"] == f.as_str()));
+            if family.is_empty() {
+                return;
+            }
+            if !intruder {
+                // Visible isn't enough: another window can be visible beside his and hold the keyboard.
+                let front = "document.visibilityState === 'visible' && document.hasFocus()";
+                let mut visible = None;
+                for f in &family {
+                    if cdp.eval(f, front, Duration::from_millis(500)).await.is_ok_and(|v| v == true) {
+                        visible = Some(f.clone());
+                        break;
+                    }
+                }
+                match visible {
+                    Some(v) => last = v,
+                    None => intruder = true,
                 }
             }
         }
-        family.retain(|f| pages.iter().any(|p| p["targetId"] == f.as_str()));
-        if family.is_empty() {
-            return;
-        }
-        let mut visible = None;
-        for f in &family {
-            // Visible isn't enough: another window can be visible beside his and hold the keyboard.
-            let front = "document.visibilityState === 'visible' && document.hasFocus()";
-            if cdp.eval(f, front, Duration::from_secs(2)).await.is_ok_and(|v| v == true) {
-                visible = Some(f.clone());
-                break;
-            }
-        }
-        if let Some(v) = &visible {
-            last = v.clone();
-        }
-        if intruder || visible.is_none() {
+        if intruder {
             let back = if family.contains(&last) { last.clone() } else { family.last().cloned().unwrap_or_default() };
             let _ = cdp.call("Target.activateTarget", json!({ "targetId": back }), None).await;
         }
