@@ -10,6 +10,11 @@ const evalIn = (p, expression) => new Promise(res => {
   setTimeout(() => res(null), 2000);
 });
 const visible = [];
-for (const p of pages) if ((await evalIn(p, "document.visibilityState")) === "visible") visible.push(p);
+// The visible tab that has focus, else the visible one (a ctrl+T tab's keyboard is in the address
+// bar, so its page has no focus). A tab an agent keeps live also reports "visible".
+const states = [];
+for (const p of pages) states.push([p, await evalIn(p, "[document.visibilityState, document.hasFocus()]")]);
+const focused = states.filter(([, s]) => s?.[0] === "visible" && s[1]).map(([p]) => p);
+visible.push(...(focused.length ? focused : states.filter(([, s]) => s?.[0] === "visible").map(([p]) => p)));
 if (cmd === "popup") await evalIn(visible[0], "window.open('https://example.org/popup', 'signin', 'popup,width=500,height=600') && 1");
 else console.log(visible.map(p => p.url).join(" ") || "none");

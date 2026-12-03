@@ -97,6 +97,16 @@ enum Cmd {
     Secret(SecretCmd),
     /// Current 2FA code for a stored login with a `totp` field.
     Totp { name: String },
+    /// Screenshot of your tab as PNG, also when it's in the background (agent-browser's
+    /// `screenshot` times out there). Never share screenshots of signed-in pages.
+    Shot {
+        #[command(flatten)]
+        p: P,
+        #[arg(short, long)]
+        session: String,
+        /// Where to write the PNG.
+        path: String,
+    },
 }
 
 #[derive(clap::Args)]
@@ -186,6 +196,19 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::Secret(SecretCmd::List) => json!(secrets::list()?),
+        Cmd::Shot { p, session, path } => {
+            use base64::Engine;
+            let target = session_tab(&p.profile, &session).await?;
+            let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
+            let cdp = cdp::Cdp::connect(v["ws"].as_str().context("no ws url")?).await?;
+            let a = cdp.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None).await?;
+            let sid = a["sessionId"].as_str().context("no session id")?.to_string();
+            let shot = cdp.call("Page.captureScreenshot", json!({ "format": "png" }), Some(&sid)).await;
+            let _ = cdp.call("Target.detachFromTarget", json!({ "sessionId": sid }), None).await;
+            let png = base64::engine::general_purpose::STANDARD.decode(shot?["data"].as_str().context("no image")?)?;
+            std::fs::write(&path, &png).with_context(|| format!("cannot write {path}"))?;
+            json!({ "saved": path, "bytes": png.len() })
+        }
         Cmd::Totp { name } => {
             println!("{}", secrets::totp(&name)?);
             return Ok(());
