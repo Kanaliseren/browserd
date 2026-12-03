@@ -19,3 +19,4 @@ Round 6 findings and fixes: "Results" in research/council-review-6.md. Verify th
 
 ## Results
 Sol 7.5: a second window could hold the keyboard while the handoff tab stayed visible (fixed: "in front" = visible and document.hasFocus(); activateTarget restores focus, tested); `data://` payload leaked through origin() (fixed: host only for http/https, else the scheme); updater accepted a 1/3 → 0/3 case (fixed: every case the current build passes must pass at least once).
+Opus 8: another agent's new tab could cover Nand's sign-in popup (fixed: any new tab that isn't his raises the one he was last on, also when his popup still has focus; ctrl+T, click-back and popup scenarios tested); `user:password@` leaked through origin() (fixed: host after the last `@`); skill: a subagent returns link, id and session name.

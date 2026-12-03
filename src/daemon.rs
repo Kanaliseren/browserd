@@ -442,7 +442,9 @@ async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant, only: Option<String>
 fn origin(url: &str) -> String {
     for scheme in ["https", "http"] {
         if let Some(rest) = url.strip_prefix(scheme).and_then(|r| r.strip_prefix("://")) {
-            return format!("{scheme}://{}", rest.split(['/', '?', '#', '@']).next().unwrap_or_default());
+            // The host only: `user:password@` in the authority stays out.
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            return format!("{scheme}://{}", authority.rsplit('@').next().unwrap_or_default());
         }
     }
     let scheme = url.split(':').next().unwrap_or_default();
@@ -531,12 +533,19 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
             return;
         }
         let Ok(pages) = cdp.pages().await else { return };
+        // Another agent's new tab raises the main window, possibly over his popup, even where his
+        // popup keeps the keyboard: raise his tab again whenever one appears.
+        let mut intruder = false;
         for p in &pages {
             let tid = p["targetId"].as_str().unwrap_or_default();
             let his = p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o))
                 || matches!(p["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"));
-            if known.insert(tid.to_string()) && his {
-                family.push(tid.to_string());
+            if known.insert(tid.to_string()) {
+                if his {
+                    family.push(tid.to_string());
+                } else {
+                    intruder = true;
+                }
             }
         }
         family.retain(|f| pages.iter().any(|p| p["targetId"] == f.as_str()));
@@ -552,12 +561,12 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
                 break;
             }
         }
-        match visible {
-            Some(v) => last = v,
-            None => {
-                let back = if family.contains(&last) { last.clone() } else { family.last().cloned().unwrap_or_default() };
-                let _ = cdp.call("Target.activateTarget", json!({ "targetId": back }), None).await;
-            }
+        if let Some(v) = &visible {
+            last = v.clone();
+        }
+        if intruder || visible.is_none() {
+            let back = if family.contains(&last) { last.clone() } else { family.last().cloned().unwrap_or_default() };
+            let _ = cdp.call("Target.activateTarget", json!({ "targetId": back }), None).await;
         }
     }
 }
