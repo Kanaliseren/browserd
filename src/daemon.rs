@@ -389,7 +389,16 @@ async fn list(State(app): State<App>) -> Response {
     let mut profiles: Vec<String> =
         std::fs::read_dir(data_dir().join("profiles")).into_iter().flatten().flatten().map(|d| d.file_name().to_string_lossy().into()).collect();
     profiles.sort();
-    reply(Ok(json!({ "running": running, "profiles": profiles })))
+    reply(Ok(json!({ "running": running, "profiles": profiles, "chrome": chrome_info() })))
+}
+
+/// The Chrome build new launches use and when the updater last moved to it: a stale date means
+/// the weekly update keeps failing (`journalctl --user -u update-chrome`).
+fn chrome_info() -> Value {
+    let link = crate::browser::home().join(".local/opt/google-chrome");
+    let version = std::fs::read_link(&link).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
+    let days = std::fs::symlink_metadata(&link).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 86400);
+    json!({ "version": version, "days_since_update": days })
 }
 
 /// Every tab of the profile with what it shows (ok, challenge, blocked). Queried outside the slot
@@ -498,10 +507,11 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     reply(res)
 }
 
-/// While handoff `id` is pending, keeps its tab in front of tabs other agents open or select (Nand's
-/// view is the whole screen), within a second. Popups and tabs that tab opened itself (OAuth,
-/// passkey, links) are left in front.
+/// While handoff `id` is pending, keeps Nand's tabs in front of tabs other agents open or select
+/// (his view is the whole screen), within a second. His tabs: the handoff tab and every tab or
+/// popup it (or they) opened. When another agent takes the front, the newest of his comes back.
 async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, mut known: std::collections::HashSet<String>) {
+    let mut family = vec![target];
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let Some(s) = existing(&app, &profile) else { return };
@@ -513,18 +523,29 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
         let mut intruder = false;
         for p in &pages {
             let tid = p["targetId"].as_str().unwrap_or_default();
-            if known.insert(tid.to_string()) && p["openerId"] != target.as_str() {
-                intruder = true;
+            if known.insert(tid.to_string()) {
+                if p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o)) {
+                    family.push(tid.to_string());
+                } else {
+                    intruder = true;
+                }
             }
         }
-        // Another agent selected an existing tab: the handoff tab is hidden, and no tab it opened
-        // itself (a target=_blank link Nand followed) explains that.
-        if !intruder && !pages.iter().any(|p| p["openerId"] == target.as_str()) {
-            let vis = cdp.eval(&target, "document.visibilityState", Duration::from_secs(2)).await;
-            intruder = vis.is_ok_and(|v| v == "hidden");
+        family.retain(|f| pages.iter().any(|p| p["targetId"] == f.as_str()));
+        let Some(newest) = family.last().cloned() else { return };
+        // Another agent selected an existing tab: none of Nand's tabs is visible any more.
+        if !intruder {
+            let mut visible = false;
+            for f in &family {
+                if cdp.eval(f, "document.visibilityState", Duration::from_secs(2)).await.is_ok_and(|v| v == "visible") {
+                    visible = true;
+                    break;
+                }
+            }
+            intruder = !visible;
         }
         if intruder {
-            let _ = cdp.call("Target.activateTarget", json!({ "targetId": target }), None).await;
+            let _ = cdp.call("Target.activateTarget", json!({ "targetId": newest }), None).await;
         }
     }
 }

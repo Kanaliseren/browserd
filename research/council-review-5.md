@@ -14,3 +14,6 @@ This loop continues until both reviewers find no real issues. Judge the whole sy
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 Round 4 findings and fixes: "Results" in research/council-review-4.md. Verify those fixes hold, then look for anything still real. Note the running service is still the pre-4197e09 build until Nand finishes signing in; test new code only in your sandbox.
+
+## Results
+Sol 7.5, Opus 8.5. Fixed: keep_front restores the newest of Nand's tabs (handoff tab + everything it opened, transitively) when another agent opens or selects a tab; `bx check -s` scoped, origin-only output; wait fully bounded; bench assertion before heuristic; skill `-p` everywhere; README drop-in order; updater compares new vs current Chrome (back to back, 3 runs) instead of requiring a perfect run, and `bx list` shows Chrome version and days since update; session_tab passes --idle-timeout.

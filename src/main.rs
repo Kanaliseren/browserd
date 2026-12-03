@@ -199,7 +199,7 @@ async fn run() -> Result<()> {
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
     let v = call("POST", "/start", json!({ "profile": profile })).await?;
     let out = tokio::process::Command::new("agent-browser")
-        .args(["--cdp", v["ws"].as_str().context("no ws url")?, "--session", session, "--pin-tab", "tab", "list", "--json"])
+        .args(["--cdp", v["ws"].as_str().context("no ws url")?, "--session", session, "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
         .output()
         .await
         .context("agent-browser did not run")?;

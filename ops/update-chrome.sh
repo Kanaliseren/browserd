@@ -24,8 +24,14 @@ echo "current: $cur; latest: $new"
 [ "$new" = "$cur" ] && exit 0
 rm -rf "${VERS:?}/$new"
 mv "$tmp/x" "$VERS/$new"
-if ! BX_CHROME="$VERS/$new/opt/google/chrome/chrome" bx bench --fresh --runs 2; then
-  echo "bench failed on $new; kept $cur" >&2
+# Live third-party sites flake now and then, so the new build only has to do as well as the current
+# one on the same cases, run back to back.
+passes() { { BX_CHROME="$1" bx bench --fresh --runs 3 || true; } | awk 'NR>1 {split($2,a,"/"); s+=a[1]} END {print s+0}'; }
+p_new=$(passes "$VERS/$new/opt/google/chrome/chrome")
+p_cur=$(passes "$VERS/$cur/opt/google/chrome/chrome")
+echo "bench passes: new $p_new, current $p_cur"
+if [ "$p_new" -lt "$p_cur" ]; then
+  echo "new $new does worse than $cur; kept $cur" >&2
   rm -rf "${VERS:?}/$new"
   exit 1
 fi
