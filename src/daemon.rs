@@ -463,6 +463,10 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     if r.cancel {
         return reply(cancel(&app, &r).await);
     }
+    if r.target.is_none() && r.url.is_none() {
+        // Checked before starting anything: without a tab there's nothing to keep in front for Nand.
+        return reply(Err(anyhow!("name your tab: `bx handoff -s <session>` (or --url)")));
+    }
     let base = live_base().await; // before the slot lock: it may call tailscale
     let run_dir = app.run_dir.clone();
     let res = with_live(&app, &r.profile, async |live| {
@@ -471,8 +475,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             (Some(t), _) if pages.iter().any(|p| p["targetId"] == t.as_str()) => Some(t.clone()),
             (Some(_), _) => bail!("your session's tab is gone; `bx ab -s <session> -- tab new <url>` first"),
             (None, Some(url)) => Some(find_tab(&pages, url)?),
-            // Without a tab there's nothing to keep in front for Nand, or to end the handoff with.
-            (None, None) => bail!("name your tab: `bx handoff -s <session>` (or --url)"),
+            (None, None) => unreachable!("checked above"),
         };
         // One handoff per profile (one screen). A repeat call for the same tab gets the same link;
         // anything else is refused before Nand's view changes.

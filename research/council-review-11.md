@@ -21,3 +21,6 @@ Round 10 findings and fixes: "Results" in research/council-review-10.md. Verify 
 Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypresses over x11vnc); run it in your sandbox build.
 
 
+
+## Results
+Sol 8: `bx shot` files were 0644 at a fixed /tmp path (fixed: create_new 0600, skill suggests a per-session name); a mistyped session resolved to the shared blank tab and reserved the handoff (fixed: session_tab refuses a blank/new-tab page with a "typo?" hint); bare `bx handoff` started Chrome before rejecting (fixed: rejected in the CLI and before with_live in the daemon). Harness: 13 checks pass.

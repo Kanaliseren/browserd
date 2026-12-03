@@ -35,7 +35,12 @@ node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in fr
 agent_tab https://example.info/;                      expect "agent tab -> Nand's popup" 1.5 example.org/popup
 $BX handoff -p $P -s web-a0000001 >/dev/null;         expect "repeat handoff leaves the popup in front" 1 example.org/popup
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
-$BX handoff -p $P >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } || echo "ok    handoff needs a tab (-s or --url)"
+$BX stop -p bare >/dev/null 2>&1
+$BX handoff -p bare >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } \
+  || { [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" = 0 ] && echo "ok    handoff needs a tab, and starts nothing without one" || { echo "FAIL  bare handoff started a browser"; fails=$((fails+1)); }; }
+$BX handoff -p $P -s web-typo0001 >/dev/null 2>&1 && { echo "FAIL  handoff on a session with no page was accepted"; fails=$((fails+1)); } || echo "ok    handoff refuses a session with no page (typo)"
+S=$XDG_RUNTIME_DIR/shot.png; $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1
+[ "$(stat -c %a "$S" 2>/dev/null)" = 600 ] && ! $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1 && echo "ok    bx shot: 0600, never overwrites" || { echo "FAIL  bx shot file mode or overwrite"; fails=$((fails+1)); }
 # Closing his last tab ends the handoff.
 $BX ab -p $P -s web-a0000009 -- open https://example.com/solo >/dev/null 2>&1
 ID=$($BX handoff -p $P -s web-a0000009 | jq -r .id); note_vnc; $BX ab -p $P -s web-a0000009 -- tab close >/dev/null 2>&1; sleep 1.5

@@ -25,7 +25,7 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 - Everything after `--` is agent-browser; `agent-browser skills get core` documents it. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
 - Profile `default` is Nand's identity, shared by all agents, and keeps his sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
-- Agents share one window, so your tab is usually in the background: it works, but animations don't run and clicks can take ~5 s. Read pages with `snapshot` / `get text`; for pixels use `bx shot -s <name> /tmp/x.png` (agent-browser's `screenshot` times out in the background). Never run `tab keep live`: it makes your tab claim focus and breaks Nand's handoffs.
+- Agents share one window, so your tab is usually in the background: it works, but animations don't run and clicks can take ~5 s. Read pages with `snapshot` / `get text`; for pixels use `bx shot -s <name> /tmp/<name>-1.png` (a new file each time, owner-only) (agent-browser's `screenshot` times out in the background). Never run `tab keep live`: it makes your tab claim focus and breaks Nand's handoffs.
 - `tab_gone` (the browser restarted): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` keeps failing. Use `tab new` only after `tab_gone`.
 
 ## Human checks, logins, 2FA, passkeys

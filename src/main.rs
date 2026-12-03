@@ -174,6 +174,9 @@ async fn run() -> Result<()> {
             call("POST", "/check", json!({ "profile": p.profile, "target": target })).await?
         }
         Cmd::Handoff { p, reason, session, url, cancel, id } => {
+            if !cancel && session.is_none() && url.is_none() {
+                bail!("name your tab: `bx handoff -s <session>` (or --url)");
+            }
             let target = match (&session, cancel) {
                 (Some(s), false) => Some(session_tab(&p.profile, s).await?),
                 _ => None,
@@ -206,7 +209,11 @@ async fn run() -> Result<()> {
             let shot = cdp.call("Page.captureScreenshot", json!({ "format": "png" }), Some(&sid)).await;
             let _ = cdp.call("Target.detachFromTarget", json!({ "sessionId": sid }), None).await;
             let png = base64::engine::general_purpose::STANDARD.decode(shot?["data"].as_str().context("no image")?)?;
-            std::fs::write(&path, &png).with_context(|| format!("cannot write {path}"))?;
+            // Owner-only and never over an existing file: it may show a signed-in page.
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).with_context(|| format!("cannot create {path} (it must not exist yet)"))?;
+            f.write_all(&png)?;
             json!({ "saved": path, "bytes": png.len() })
         }
         Cmd::Totp { name } => {
@@ -229,6 +236,10 @@ async fn session_tab(profile: &str, session: &str) -> Result<String> {
     let list: Value = serde_json::from_slice(&out.stdout).context("unexpected `tab list --json` output")?;
     let tabs = list["data"]["tabs"].as_array().context("no tabs in `tab list --json`")?;
     let tab = tabs.iter().find(|t| t["active"] == true).context("session has no tab; `bx ab -s <session> -- tab new <url>` first")?;
+    // A session that never opened a page (often a typo in its name) lands on the shared blank tab.
+    if matches!(tab["url"].as_str(), None | Some("" | "about:blank" | "chrome://newtab/" | "chrome://new-tab-page/")) {
+        bail!("session `{session}` has no page open (typo in the name?); `bx ab -s {session} -- open <url>` first");
+    }
     Ok(tab["targetId"].as_str().context("tab without targetId")?.to_string())
 }
 
