@@ -1,7 +1,7 @@
 # Bench results (2026-12-03, riz-server, home IP, no proxy)
 
 3 runs per cell, fresh profile per run, 45 s limit. Locale nl-NL, timezone Europe/Amsterdam.
-Raw rows: `results/runs.jsonl`. Rerun: `RUNS=3 ./matrix.sh`.
+Raw rows: `results/runs.jsonl`. Rerun: `RUNS=3 probe/matrix.sh`.
 
 | Engine | CF Turnstile | CF antibot | Meta Ad Library | LinkedIn ads | Google ATC |
 |---|---|---|---|---|---|
@@ -42,3 +42,17 @@ So whoever launches Chrome decides the outcome; any CDP client can drive it afte
 
 ## Real GPU (optional)
 The Radeon 780M works for Chrome in Docker with `/dev/dri` (`--use-angle=gl-egl` or Vulkan): WebGL reports `AMD Radeon Graphics (radeonsi)` instead of SwiftShader. Natively it needs `nand` in the `render` group (sudo). Headful + GPU under Xvfb hung in Docker; untested further because no bench site needed it.
+
+## bx (the shipped launch path), 2026-12-03
+`bx bench --runs 3`, fresh profile per run, Chrome 158, TZ Europe/Amsterdam. Raw: `results/bx.jsonl`.
+
+| Case | Result | Seconds |
+|---|---|---|
+| cf-turnstile | 3/3 | 3.1–4.3 |
+| cf-antibot | 3/3 | 3.1–4.3 |
+| meta-ads | 3/3 | 3.1 |
+| linkedin-ads | 3/3 | 2.2 |
+| google-atc | 3/3 | 1.1 |
+
+- LinkedIn first read as `challenge`: it embeds an invisible reCAPTCHA. The detector now counts only visible check iframes.
+- Persistence: persistent and session-only cookies both survive `systemctl --user restart browserd` (graceful `Browser.close`, `KillMode=mixed`, "continue where you left off" on new profiles). Before those fixes a restart lost both.

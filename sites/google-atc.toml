@@ -1,0 +1,3 @@
+url = "https://adstransparency.google.com/?region=NL&domain=nike.com"
+pass_js = "document.querySelectorAll('creative-preview').length > 0"
+note = "Google Ads Transparency Center"

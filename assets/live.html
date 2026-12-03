@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Browser handoff</title>
+<style>
+  :root { --bg: #fff; --fg: #1b1530; --muted: #6b6480; --line: #e6e1f2; --accent: #6d3df5; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #15121f; --fg: #f1eefa; --muted: #a29bb8; --line: #2c2640; --accent: #9b7bff; } }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); font: 15px/1.4 system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  header .why { flex: 1 1 200px; min-width: 0; }
+  header .why b { display: block; }
+  header .why span { color: var(--muted); font-size: 13px; }
+  button { font: inherit; border: 1px solid var(--line); background: transparent; color: var(--fg); border-radius: 8px; padding: 6px 12px; cursor: pointer; }
+  button.done { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  form { display: flex; gap: 6px; flex: 1 1 260px; }
+  form input { flex: 1; min-width: 0; font: inherit; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: var(--fg); }
+  #screen { flex: 1; min-height: 0; background: #000; }
+  #status { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="why"><b>Profile: {{PROFILE}}</b><span>{{REASON}}</span></div>
+  <form id="typer" autocomplete="off">
+    <input id="text" placeholder="Type into the focused field" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <button type="submit">Send</button>
+    <button type="button" data-key="65293">⏎</button>
+    <button type="button" data-key="65288">⌫</button>
+    <button type="button" data-key="65289">Tab</button>
+  </form>
+  <span id="status">connecting…</span>
+  <button class="done" id="done">Done</button>
+</header>
+<div id="screen"></div>
+<script type="module">
+  import RFB from '/novnc/core/rfb.js';
+  const base = location.pathname.replace(/\/$/, '');
+  const status = document.getElementById('status');
+  const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + base + '/ws';
+  const rfb = new RFB(document.getElementById('screen'), url);
+  rfb.scaleViewport = true;
+  rfb.addEventListener('connect', () => status.textContent = 'live');
+  rfb.addEventListener('disconnect', () => status.textContent = 'disconnected (reload to retry)');
+  // Phones have no VNC keyboard: send typed text as key presses.
+  const keysym = (ch) => { const c = ch.codePointAt(0); return c < 0x100 ? c : 0x01000000 + c; };
+  document.getElementById('typer').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const box = document.getElementById('text');
+    for (const ch of box.value) rfb.sendKey(keysym(ch));
+    box.value = '';
+    rfb.focus();
+  });
+  for (const b of document.querySelectorAll('[data-key]')) b.addEventListener('click', () => rfb.sendKey(Number(b.dataset.key)));
+  document.getElementById('done').addEventListener('click', async () => {
+    await fetch(base + '/done', { method: 'POST' });
+    rfb.disconnect();
+    document.body.innerHTML = '<p style="padding:24px">Thanks. The agent continues.</p>';
+  });
+</script>
+</body>
+</html>

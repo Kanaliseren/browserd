@@ -8,7 +8,7 @@ Appends one JSON line per run to results/runs.jsonl and saves a screenshot.
 import asyncio, json, os, shutil, sys, tempfile, time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parent.parent
 PW = Path.home() / ".cache/ms-playwright"
 CHROMIUM = PW / "chromium-1255/chrome-linux64/chrome"
 SHELL = PW / "chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell"

@@ -1,0 +1,45 @@
+{"case":"cf-antibot","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320279,"tz":"Europe/Amsterdam"}
+{"case":"cf-antibot","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"cf-antibot","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320280,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320281,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320281,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320281,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"","fresh":true,"secs":0.0,"state":"error: Chrome did not start (set BX_CHROME to its path): No such file or directory (os error 2)","ts":1796320281,"tz":"Europe/Amsterdam"}
+{"case":"cf-antibot","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.4578002039999998,"state":"pass","ts":1796320294,"tz":"Europe/Amsterdam"}
+{"case":"cf-antibot","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.168322382,"state":"pass","ts":1796320297,"tz":"Europe/Amsterdam"}
+{"case":"cf-antibot","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.433126103,"state":"pass","ts":1796320301,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.56307271,"state":"pass","ts":1796320305,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.101735782,"state":"pass","ts":1796320309,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.159784364,"state":"pass","ts":1796320312,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":1.136003445,"state":"pass","ts":1796320314,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":1.150765969,"state":"pass","ts":1796320315,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":1.097847655,"state":"pass","ts":1796320317,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":45.333568015,"state":"challenge","ts":1796320362,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":45.397770591,"state":"challenge","ts":1796320408,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":45.530172419,"state":"challenge","ts":1796320454,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":4.062435617,"state":"pass","ts":1796320459,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.056173401,"state":"pass","ts":1796320462,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":4.126876673,"state":"pass","ts":1796320466,"tz":"Europe/Amsterdam"}
+{"case":"cf-antibot","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.119444698,"state":"pass","ts":1796320500,"tz":"Europe/Amsterdam"}
+{"case":"cf-antibot","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":4.28435908,"state":"pass","ts":1796320505,"tz":"Europe/Amsterdam"}
+{"case":"cf-antibot","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.207862037,"state":"pass","ts":1796320508,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.088865857,"state":"pass","ts":1796320512,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":4.288369653,"state":"pass","ts":1796320516,"tz":"Europe/Amsterdam"}
+{"case":"cf-turnstile","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.198687922,"state":"pass","ts":1796320520,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":1.123867933,"state":"pass","ts":1796320522,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":1.118995481,"state":"pass","ts":1796320523,"tz":"Europe/Amsterdam"}
+{"case":"google-atc","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":1.126401032,"state":"pass","ts":1796320525,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":2.158691625,"state":"pass","ts":1796320527,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":2.154303315,"state":"pass","ts":1796320530,"tz":"Europe/Amsterdam"}
+{"case":"linkedin-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":2.23616746,"state":"pass","ts":1796320532,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.058456688,"state":"pass","ts":1796320536,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.060802051,"state":"pass","ts":1796320539,"tz":"Europe/Amsterdam"}
+{"case":"meta-ads","chrome":"Chrome/158.0.8127.107","fresh":true,"secs":3.057969971,"state":"pass","ts":1796320543,"tz":"Europe/Amsterdam"}

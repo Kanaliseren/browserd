@@ -1,8 +1,44 @@
-# agent-browser
+# browserd (`bx`)
 
-A browser service on riz-server that any agent (Claude Code, Codex, T3 threads) can use to open pages, stay signed in, and hand human checks to Nand through a live view.
+Signed-in browsers on riz-server for every agent (Claude Code, Codex, T3 threads). Real Google Chrome, headful on its own Xvfb display, on persistent profiles; agents drive it with [`agent-browser`](https://github.com/vercel-labs/agent-browser) over CDP. When a page needs a human (bot check, login, 2FA, passkey), `bx handoff` gives Nand a tailnet-only live view (noVNC) and `bx wait` resumes when he presses Done.
 
-Status: research and bench done, design awaiting decisions.
+How agents use it: [skill/browser/SKILL.md](skill/browser/SKILL.md) (installed as the `browser` skill for Claude and Codex).
 
-- `research/vendors.md`: how hosted and open-source agent browsers do stealth, profiles and live view (with sources).
-- `bench/RESULTS.md`: engine × site pass rates measured here. `bench/run.py` + `bench/matrix.sh` rerun them.
+## Why it passes bot checks
+Measured here, not assumed ([bench/RESULTS.md](bench/RESULTS.md)). What decides it is how Chrome is launched:
+1. Headful (Xvfb), never headless.
+2. No `--enable-automation`; `--disable-blink-features=AutomationControlled`.
+3. Timezone matching the exit IP (`TZ=Europe/Amsterdam`; the server's UTC fails Cloudflare).
+
+The CDP client doesn't matter on the benched sites (Stagehand and agent-browser pass despite `Runtime.enable`).
+
+## Parts
+| Path | What |
+|---|---|
+| `src/browser.rs` | Launch: Xvfb + Chrome flags + TZ, x11vnc for handoffs, the challenge detector |
+| `src/daemon.rs` | `bx serve`: control API on a 0600 unix socket, live view on 127.0.0.1:7651, idle reaper |
+| `src/bench.rs` | `bx bench`: runs `sites/*.toml` through the same launch |
+| `src/secrets.rs` | `bx secret`, `bx totp`: 0600 TOML files in `~/.config/browserd/secrets` |
+| `sites/` | One file per site case |
+| `bench/probe/` | Python engine-comparison matrix (Patchright, Camoufox, nodriver, Playwright); diagnostics only |
+| `ops/` | systemd unit, Chrome updater |
+
+## Install / operate
+```bash
+cargo install --path . --root ~/.local          # -> ~/.local/bin/bx
+ln -sf ~/agent-browser/ops/browserd.service ~/.config/systemd/user/
+systemctl --user enable --now browserd
+tailscale serve --bg --https=8446 http://127.0.0.1:7651   # live view, tailnet only
+ln -sfn ~/agent-browser/skill/browser ~/.agents/skills/browser
+ln -sfn ~/agent-browser/skill/browser ~/.claude/skills/browser
+ops/update-chrome.sh                              # update Chrome; keeps the old one if the bench fails
+```
+Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked at `~/.local/opt/google-chrome` (or `BX_CHROME`).
+
+Settings (env on the service): `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_CHROME`.
+
+Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), secrets in `~/.config/browserd/secrets` (0600).
+
+## Known limits
+- Chrome's CDP port and the X displays are reachable by other local users on this host. Fine while only trusted users have shells here.
+- No GPU: Chrome on Xvfb exposes no WebGL. The iGPU works via `/dev/dri` (bench/RESULTS.md) if a site needs it.
