@@ -24,3 +24,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 
 ## Results
 Sol 8: `bx shot` files were 0644 at a fixed /tmp path (fixed: create_new 0600, skill suggests a per-session name); a mistyped session resolved to the shared blank tab and reserved the handoff (fixed: session_tab refuses a blank/new-tab page with a "typo?" hint); bare `bx handoff` started Chrome before rejecting (fixed: rejected in the CLI and before with_live in the daemon). Harness: 13 checks pass.
+Opus 8: `bx shot` timed out on background tabs (no frames in the shared window), and the harness overwrite check passed via that timeout. Fixed in a2e6dbc: `bx ab` goes through a CDP relay in the service that opens each agent tab in its own window (covered windows still render on Xvfb), and `bx shot` creates its file before capturing; the harness now times both.
