@@ -11,6 +11,8 @@ RestartSec=3
 TimeoutStopSec=90
 # Only bx gets SIGTERM; it closes Chrome itself (a SIGTERMed Chrome may skip flushing cookies).
 KillMode=mixed
+# Each agent connection holds two sockets through the relay.
+LimitNOFILE=65536
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 
 [Install]

@@ -19,3 +19,4 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 ## Results
 Sol 8: the updater unit's PATH lacked agent-browser, so the agent-path bench errored on both builds and promotion could still pass (fixed: pnpm bin on the unit's PATH, the script exits without agent-browser and rejects any bench run with `error:`; checked under the unit's PATH via systemd-run); `p--a` + `web-1` collided with `p` + `a--web-1` (fixed: length-prefixed `p<len>-<profile>-<session>`, repro now gets two tabs).
+Opus 9: one accept error (e.g. out of file handles) ended the relay for good while Chrome looked alive (fixed: accept errors back off 100 ms and retry; LimitNOFILE=65536 in the unit); the handoff harness left agent-browser daemons running (fixed: cleanup runs `agent-browser close --all` in the sandbox's runtime dir, which never sees real sessions).

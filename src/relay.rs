@@ -39,7 +39,12 @@ pub fn serve(listener: TcpListener, chrome_ws: &str) -> Relay {
     let task = tokio::spawn(async move {
         // Connections live in this task's set, so stopping the relay (Chrome closed) ends them too.
         let mut conns = tokio::task::JoinSet::new();
-        while let Ok((tcp, _)) = listener.accept().await {
+        loop {
+            // An accept error (out of file handles) is temporary: never let it end the relay.
+            let Ok((tcp, _)) = listener.accept().await else {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                continue;
+            };
             while conns.try_join_next().is_some() {}
             let (upstream, path) = (upstream.clone(), path.clone());
             conns.spawn(async move {

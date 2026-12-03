@@ -14,7 +14,7 @@ $BX serve >"$XDG_RUNTIME_DIR/serve.log" 2>&1 & SP=$!
 P=handoff-test; fails=0
 VNCPIDS=()   # this test's x11vnc processes; only their shared memory counts as a leak
 note_vnc() { VNCPIDS+=($(pgrep -f "unixsock $XDG_RUNTIME_DIR" || true)); }
-cleanup() { $BX stop -p $P >/dev/null 2>&1; kill $SP 2>/dev/null; wait $SP 2>/dev/null; rm -rf "$HOME" "$XDG_RUNTIME_DIR"; }
+cleanup() { agent-browser close --all >/dev/null 2>&1; $BX stop -p $P >/dev/null 2>&1; kill $SP 2>/dev/null; wait $SP 2>/dev/null; rm -rf "$HOME" "$XDG_RUNTIME_DIR"; }
 trap cleanup EXIT
 sleep 1
 front() { node $H/front.mjs "$PORT"; }
