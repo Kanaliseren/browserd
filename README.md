@@ -46,4 +46,5 @@ Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), Chrome logs 
 ## Known limits
 - Chrome's CDP port, the X displays and 127.0.0.1:7651 are reachable by other local users on this host. Fine while only trusted users have shells here. x11vnc listens only on a unix socket during a handoff. Over the tailnet, a live view needs Tailscale's login header matching the machine owner (`BX_LIVE_USER`); proxied requests without it (tagged devices, the node itself) are refused.
 - No GPU: WebGL is SwiftShader (software). The iGPU works via `/dev/dri` (bench/RESULTS.md) if a site needs real WebGL.
+- During a handoff, a tab another agent opens takes the screen for up to ~0.3 s before Nand's tab is put back; CDP can't stop a foreground tab from opening.
 - One window, no window manager: OAuth popups open as separate windows; add a bench case when one breaks.

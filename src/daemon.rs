@@ -440,9 +440,12 @@ async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant, only: Option<String>
 
 /// `https://host:port` for web URLs, else just the scheme (`data:`, `about:`, `chrome:`).
 fn origin(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or_default()),
-        None => url.split(':').next().map(|s| format!("{s}:")).unwrap_or_default(),
+    let scheme = url.split(':').next().unwrap_or_default();
+    let ok = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+.-".contains(c));
+    match url.strip_prefix(scheme).and_then(|r| r.strip_prefix("://")) {
+        Some(rest) if ok => format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or_default()),
+        _ if ok => format!("{scheme}:"),
+        _ => "?".into(),
     }
 }
 
@@ -508,7 +511,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
 }
 
 /// While handoff `id` is pending, keeps Nand's tabs in front of tabs other agents open or select
-/// (his view is the whole screen), within a second. His tabs: the handoff tab, tabs he opens
+/// (his view is the whole screen), within ~0.3 s. His tabs: the handoff tab, tabs he opens
 /// himself (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL), and
 /// every tab or popup those opened. When none of his is visible any more, the one he was last on
 /// comes back.
@@ -516,7 +519,8 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
     let mut family = vec![target.clone()];
     let mut last = target;
     loop {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        // Short: until his tab is back, his input would reach the other agent's tab.
+        tokio::time::sleep(Duration::from_millis(300)).await;
         let Some(s) = existing(&app, &profile) else { return };
         let pending = s.lock().await.as_ref().and_then(|l| l.handoff.as_ref()).is_some_and(|h| h.id == id && state_name(h) == "pending");
         if !pending {

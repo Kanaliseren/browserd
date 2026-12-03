@@ -24,18 +24,17 @@ echo "current: $cur; latest: $new"
 [ "$new" = "$cur" ] && exit 0
 rm -rf "${VERS:?}/$new"
 mv "$tmp/x" "$VERS/$new"
-# Live third-party sites flake now and then, so the new build only has to do as well as the current
-# one on the same cases, run back to back.
-passes() { { BX_CHROME="$1" bx bench --fresh --runs 3 || true; } | awk 'NR>1 {split($2,a,"/"); s+=a[1]} END {print s+0}'; }
-p_new=$(passes "$VERS/$new/opt/google/chrome/chrome")
-p_cur=$(passes "$VERS/$cur/opt/google/chrome/chrome")
-echo "bench passes: new $p_new, current $p_cur"
-# One run of slack: a ~90% site flakes one run in three often enough to block good builds.
-if [ $((p_new + 1)) -lt "$p_cur" ]; then
-  echo "new $new does worse than $cur; kept $cur" >&2
-  rm -rf "${VERS:?}/$new"
-  exit 1
-fi
+# Live third-party sites flake now and then, so the new build is compared with the current one,
+# back to back, case by case: it may lose one run per case, never a whole case.
+passes() { { BX_CHROME="$1" bx bench --fresh --runs 3 || true; } | awk 'NR>1 && $2 ~ /^[0-9]+\/[0-9]+$/ {split($2,a,"/"); print $1, a[1]}' | sort; }
+r_new=$(passes "$VERS/$new/opt/google/chrome/chrome")
+r_cur=$(passes "$VERS/$cur/opt/google/chrome/chrome")
+printf 'bench passes (case new current):\n%s\n' "$(join <(echo "$r_new") <(echo "$r_cur"))"
+reject() { echo "kept $cur: $1" >&2; rm -rf "${VERS:?}/$new"; exit 1; }
+[ -n "$r_new" ] && [ "$(cut -d' ' -f1 <<<"$r_new")" = "$(cut -d' ' -f1 <<<"$r_cur")" ] || reject "bench did not run every case on both builds"
+[ "$(awk '{s+=$2} END {print s+0}' <<<"$r_new")" -gt 0 ] || reject "$new passed nothing"
+worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 {print $1}')
+[ -z "$worse" ] || reject "$new does worse on: $worse"
 ln -sfn "$VERS/$new" "$OPT/google-chrome.tmp" && mv -T "$OPT/google-chrome.tmp" "$OPT/google-chrome"
 # Keep the new and previous build, and any build a running Chrome still uses.
 used=$(for e in /proc/[0-9]*/exe; do readlink "$e" 2>/dev/null || true; done | grep -o "^$VERS/[^/]*" | sort -u || true)

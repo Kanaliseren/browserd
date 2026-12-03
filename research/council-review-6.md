@@ -18,3 +18,4 @@ Round 5 findings and fixes: "Results" in research/council-review-5.md. Verify th
 
 ## Results
 Opus 8.5: keep_front fought tabs Nand opens himself (ctrl+T) and jumped to his newest tab instead of the one he was on (fixed: new-tab-page tabs join his set; refocus only when none of his tabs is visible, back to the one he was last on); updater rejected ~1 in 5 good builds (fixed: one run of slack).
+Sol 7.5: input could reach another agent's new tab until the next focus poll (poll now 0.3 s; the residual window is documented, CDP can't block foreground tabs); updater compared totals and accepted empty runs (now per case, one run of slack per case, rejects incomplete or all-fail runs); `data:` URL bodies leaked through origin() (now only a valid scheme is parsed); skill `none` recovery needs `tab new` (added).
