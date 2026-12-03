@@ -15,3 +15,6 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 Round 5 findings and fixes: "Results" in research/council-review-5.md. Verify those fixes hold, then look for anything still real. Note the running service is still the pre-4197e09 build until Nand finishes signing in; test new code only in your sandbox.
 
+
+## Results
+Opus 8.5: keep_front fought tabs Nand opens himself (ctrl+T) and jumped to his newest tab instead of the one he was on (fixed: new-tab-page tabs join his set; refocus only when none of his tabs is visible, back to the one he was last on); updater rejected ~1 in 5 good builds (fixed: one run of slack).

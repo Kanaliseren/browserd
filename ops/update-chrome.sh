@@ -30,7 +30,8 @@ passes() { { BX_CHROME="$1" bx bench --fresh --runs 3 || true; } | awk 'NR>1 {sp
 p_new=$(passes "$VERS/$new/opt/google/chrome/chrome")
 p_cur=$(passes "$VERS/$cur/opt/google/chrome/chrome")
 echo "bench passes: new $p_new, current $p_cur"
-if [ "$p_new" -lt "$p_cur" ]; then
+# One run of slack: a ~90% site flakes one run in three often enough to block good builds.
+if [ $((p_new + 1)) -lt "$p_cur" ]; then
   echo "new $new does worse than $cur; kept $cur" >&2
   rm -rf "${VERS:?}/$new"
   exit 1

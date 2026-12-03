@@ -508,10 +508,13 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
 }
 
 /// While handoff `id` is pending, keeps Nand's tabs in front of tabs other agents open or select
-/// (his view is the whole screen), within a second. His tabs: the handoff tab and every tab or
-/// popup it (or they) opened. When another agent takes the front, the newest of his comes back.
+/// (his view is the whole screen), within a second. His tabs: the handoff tab, tabs he opens
+/// himself (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL), and
+/// every tab or popup those opened. When none of his is visible any more, the one he was last on
+/// comes back.
 async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, mut known: std::collections::HashSet<String>) {
-    let mut family = vec![target];
+    let mut family = vec![target.clone()];
+    let mut last = target;
     loop {
         tokio::time::sleep(Duration::from_secs(1)).await;
         let Some(s) = existing(&app, &profile) else { return };
@@ -520,32 +523,31 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
             return;
         }
         let Ok(pages) = cdp.pages().await else { return };
-        let mut intruder = false;
         for p in &pages {
             let tid = p["targetId"].as_str().unwrap_or_default();
-            if known.insert(tid.to_string()) {
-                if p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o)) {
-                    family.push(tid.to_string());
-                } else {
-                    intruder = true;
-                }
+            let his = p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o))
+                || matches!(p["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"));
+            if known.insert(tid.to_string()) && his {
+                family.push(tid.to_string());
             }
         }
         family.retain(|f| pages.iter().any(|p| p["targetId"] == f.as_str()));
-        let Some(newest) = family.last().cloned() else { return };
-        // Another agent selected an existing tab: none of Nand's tabs is visible any more.
-        if !intruder {
-            let mut visible = false;
-            for f in &family {
-                if cdp.eval(f, "document.visibilityState", Duration::from_secs(2)).await.is_ok_and(|v| v == "visible") {
-                    visible = true;
-                    break;
-                }
-            }
-            intruder = !visible;
+        if family.is_empty() {
+            return;
         }
-        if intruder {
-            let _ = cdp.call("Target.activateTarget", json!({ "targetId": newest }), None).await;
+        let mut visible = None;
+        for f in &family {
+            if cdp.eval(f, "document.visibilityState", Duration::from_secs(2)).await.is_ok_and(|v| v == "visible") {
+                visible = Some(f.clone());
+                break;
+            }
+        }
+        match visible {
+            Some(v) => last = v,
+            None => {
+                let back = if family.contains(&last) { last.clone() } else { family.last().cloned().unwrap_or_default() };
+                let _ = cdp.call("Target.activateTarget", json!({ "targetId": back }), None).await;
+            }
         }
     }
 }
