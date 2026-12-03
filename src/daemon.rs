@@ -172,6 +172,10 @@ async fn live_user() -> Option<String> {
         return Some(u);
     }
     let v = tailscale_self().await?;
+    // A tagged node is owned by its tag, not a person: there's no owner to infer (set BX_LIVE_USER).
+    if v["Self"]["Tags"].as_array().is_some_and(|t| !t.is_empty()) {
+        return None;
+    }
     let id = v["Self"]["UserID"].as_u64()?;
     v["User"][id.to_string()]["LoginName"].as_str().map(String::from)
 }
@@ -567,7 +571,7 @@ fn denied(msg: &'static str) -> Response {
 
 async fn live_page(State(app): State<App>, headers: HeaderMap, Path(token): Path<String>) -> Response {
     if !allowed(&headers).await {
-        return denied("Not allowed: open this from Nand's tailnet login.");
+        return denied("Not allowed: this tailnet login isn't the one set in BX_LIVE_USER on the server.");
     }
     let Some(s) = by_token(&app, &token).await else {
         return (StatusCode::NOT_FOUND, [(header::REFERRER_POLICY, "no-referrer")], Html("This handoff is finished, expired, or the link is wrong.")).into_response();

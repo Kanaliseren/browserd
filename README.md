@@ -29,6 +29,9 @@ cargo install --path . --root ~/.local          # -> ~/.local/bin/bx
 ln -sf ~/agent-browser/ops/browserd.service ~/.config/systemd/user/
 systemctl --user enable --now browserd
 tailscale serve --bg --https=8446 http://127.0.0.1:7651   # live view, tailnet only
+# Who may open live views. Required on a tagged node (riz-server is tag:riz-server, so it has no owner login):
+mkdir -p ~/.config/systemd/user/browserd.service.d
+printf '[Service]\nEnvironment=BX_LIVE_USER=Kanaliseren@github\n' > ~/.config/systemd/user/browserd.service.d/live-user.conf
 ln -sfn ~/agent-browser/skill/browser ~/.agents/skills/browser
 ln -sfn ~/agent-browser/skill/browser ~/.claude/skills/browser
 ln -sf ~/agent-browser/ops/update-chrome.{service,timer} ~/.config/systemd/user/
