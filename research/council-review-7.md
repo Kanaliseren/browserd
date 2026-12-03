@@ -16,3 +16,6 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 Round 6 findings and fixes: "Results" in research/council-review-6.md. Verify those fixes hold, then look for anything still real. Note the running service is still the pre-4197e09 build until Nand finishes signing in; test new code only in your sandbox.
 
 
+
+## Results
+Sol 7.5: a second window could hold the keyboard while the handoff tab stayed visible (fixed: "in front" = visible and document.hasFocus(); activateTarget restores focus, tested); `data://` payload leaked through origin() (fixed: host only for http/https, else the scheme); updater accepted a 1/3 → 0/3 case (fixed: every case the current build passes must pass at least once).

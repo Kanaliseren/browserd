@@ -25,7 +25,8 @@ echo "current: $cur; latest: $new"
 rm -rf "${VERS:?}/$new"
 mv "$tmp/x" "$VERS/$new"
 # Live third-party sites flake now and then, so the new build is compared with the current one,
-# back to back, case by case: it may lose one run per case, never a whole case.
+# back to back, case by case: it may lose one run per case, but must pass every case the current
+# build passes at least once.
 passes() { { BX_CHROME="$1" bx bench --fresh --runs 3 || true; } | awk 'NR>1 && $2 ~ /^[0-9]+\/[0-9]+$/ {split($2,a,"/"); print $1, a[1]}' | sort; }
 r_new=$(passes "$VERS/$new/opt/google/chrome/chrome")
 r_cur=$(passes "$VERS/$cur/opt/google/chrome/chrome")
@@ -33,7 +34,7 @@ printf 'bench passes (case new current):\n%s\n' "$(join <(echo "$r_new") <(echo 
 reject() { echo "kept $cur: $1" >&2; rm -rf "${VERS:?}/$new"; exit 1; }
 [ -n "$r_new" ] && [ "$(cut -d' ' -f1 <<<"$r_new")" = "$(cut -d' ' -f1 <<<"$r_cur")" ] || reject "bench did not run every case on both builds"
 [ "$(awk '{s+=$2} END {print s+0}' <<<"$r_new")" -gt 0 ] || reject "$new passed nothing"
-worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 {print $1}')
+worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 || ($3 > 0 && $2 == 0) {print $1}')
 [ -z "$worse" ] || reject "$new does worse on: $worse"
 ln -sfn "$VERS/$new" "$OPT/google-chrome.tmp" && mv -T "$OPT/google-chrome.tmp" "$OPT/google-chrome"
 # Keep the new and previous build, and any build a running Chrome still uses.
