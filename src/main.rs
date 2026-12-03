@@ -92,6 +92,9 @@ enum Cmd {
         /// Skip cases that need a signed-in profile.
         #[arg(long)]
         fresh: bool,
+        /// Print the case names that would run, and run nothing.
+        #[arg(long)]
+        list: bool,
     },
     /// Stored logins.
     #[command(subcommand)]
@@ -187,8 +190,8 @@ async fn run() -> Result<()> {
         Cmd::Wait { p, id, timeout } => call("POST", "/wait", json!({ "profile": p.profile, "id": id, "timeout": timeout })).await?,
         Cmd::Stop(p) => call("POST", "/stop", json!({ "profile": p.profile })).await?,
         Cmd::List => call("GET", "/list", json!({})).await?,
-        Cmd::Bench { names, runs, fresh } => {
-            let ok = bench::run(names, runs, fresh).await?;
+        Cmd::Bench { names, runs, fresh, list } => {
+            let ok = bench::run(names, runs, fresh, list).await?;
             std::process::exit(if ok { 0 } else { 1 });
         }
         Cmd::Secret(SecretCmd::Set { name, field, file }) => {

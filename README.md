@@ -44,6 +44,7 @@ Settings (env on the service): `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers)
 Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), Chrome logs in `…/browserd/logs`, bench rows in `…/browserd/bench.jsonl`, secrets in `~/.config/browserd/secrets` (0600).
 
 ## Known limits
+- Stored logins filled with `"$(bx secret get …)"` pass through `bx`'s and agent-browser's arguments, which other local users can read in `/proc` (Nand accepted agents seeing logins).
 - Chrome's CDP port, the X displays and 127.0.0.1:7651 are reachable by other local users on this host. Fine while only trusted users have shells here. x11vnc listens only on a unix socket during a handoff. Over the tailnet, a live view needs Tailscale's login header matching the machine owner (`BX_LIVE_USER`); proxied requests without it (tagged devices, the node itself) are refused.
 - No GPU: WebGL is SwiftShader (software). The iGPU works via `/dev/dri` (bench/RESULTS.md) if a site needs real WebGL.
 - During a handoff, a tab another agent opens takes the screen until Nand's tab is put back: at once for a new tab (Chrome's targetCreated event), within ~0.15 s for an existing tab another agent selects (no event exists for that). CDP can't stop another agent's tab from taking the screen.

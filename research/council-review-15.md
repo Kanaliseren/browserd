@@ -19,3 +19,4 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 ## Results
 Opus 9.5: no real issues; round 14 fixes verified (harness `must`, bench `error:` on unresolvable cases on both paths, updater rejection and case set, prefixed sessions).
+Sol 8.5: (1) stored logins pass through `bx`/agent-browser argv, readable in /proc by local users: declined, Nand accepted agents seeing logins; now listed in README's known limits. (2) a bad `pass` regex was swallowed as `wait` (fixed: the regex is built outside the probe's `try`, so it fails as `error:`, which blocks the updater). (3) the updater's `grep -L '^profile'` disagreed with the TOML loader on indented/quoted keys (fixed: `bx bench --fresh --list` prints the loader's case list, which the updater requires).

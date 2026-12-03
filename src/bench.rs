@@ -34,7 +34,7 @@ pub fn sites_dir() -> PathBuf {
     std::env::var("BX_SITES").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/sites")))
 }
 
-pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool) -> Result<bool> {
+pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool, list: bool) -> Result<bool> {
     anyhow::ensure!(runs >= 1, "--runs must be at least 1");
     let dir = sites_dir();
     let mut cases: Vec<(String, Case)> = vec![];
@@ -53,6 +53,10 @@ pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool) -> Result<bool
     }
     cases.sort_by(|a, b| a.0.cmp(&b.0));
     anyhow::ensure!(!cases.is_empty(), "no matching cases in {}", dir.display());
+    if list {
+        cases.iter().for_each(|(name, _)| println!("{name}"));
+        return Ok(true);
+    }
 
     // Results stay out of the repo; copy notable ones into bench/RESULTS.md by hand.
     let results = data_dir().join("bench.jsonl");
@@ -106,11 +110,14 @@ async fn drive(cdp: &Cdp, agent_ws: &str, case: &Case) -> Result<(String, f64, S
     let chrome = cdp.call("Browser.getVersion", json!({}), None).await?["product"].as_str().unwrap_or_default().to_string();
     let pass = match (&case.pass, &case.pass_js) {
         (_, Some(js)) => js.clone(),
-        (Some(re), None) => format!("new RegExp({}, 'i').test(document.body ? document.body.innerText : '')", serde_json::to_string(re)?),
+        (Some(_), None) => "PASS_RE.test(document.body ? document.body.innerText : '')".into(),
         (None, None) => unreachable!("checked when loading"),
     };
     // The case's own assertion decides; the detector only explains a failure.
-    let probe = format!("(() => {{ try {{ if ({pass}) return 'pass'; }} catch (e) {{}} const s = {DETECT}; return s === 'ok' ? 'wait' : s; }})()");
+    // `pass_js` may throw while the page loads, so its errors are swallowed; a bad `pass` regex is
+    // built outside the `try`, so it fails the probe and the run reports an error.
+    let re = serde_json::to_string(case.pass.as_deref().unwrap_or(""))?;
+    let probe = format!("(() => {{ const PASS_RE = new RegExp({re}, 'i'); try {{ if ({pass}) return 'pass'; }} catch (e) {{}} const s = {DETECT}; return s === 'ok' ? 'wait' : s; }})()");
     let t0 = Instant::now();
     let state = if case.background == Some(true) { hidden(cdp, case, &probe).await? } else { as_agent(agent_ws, case, &probe).await? };
     Ok((state, t0.elapsed().as_secs_f64(), chrome))
