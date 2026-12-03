@@ -18,6 +18,7 @@ trap 'rm -rf "$tmp"' EXIT
 curl -fsSLo "$tmp/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
 dpkg-deb -x "$tmp/chrome.deb" "$tmp/x"
 new=$("$tmp/x/opt/google/chrome/chrome" --version | tr -cd '0-9.')
+[[ $new =~ ^[0-9]+(\.[0-9]+){3}$ ]] || { echo "unexpected Chrome version '$new'" >&2; exit 1; }
 cur=$(basename "$(readlink -f "$OPT/google-chrome")")
 echo "current: $cur; latest: $new"
 [ "$new" = "$cur" ] && exit 0
@@ -29,6 +30,10 @@ if ! BX_CHROME="$VERS/$new/opt/google/chrome/chrome" bx bench --fresh --runs 2; 
   exit 1
 fi
 ln -sfn "$VERS/$new" "$OPT/google-chrome.tmp" && mv -T "$OPT/google-chrome.tmp" "$OPT/google-chrome"
-# Keep the current and previous build (running browsers may still use the previous one).
-for d in "$VERS"/*; do case "$(basename "$d")" in "$new"|"$cur") ;; *) rm -rf "$d" ;; esac; done
+# Keep the new and previous build, and any build a running Chrome still uses.
+used=$(for e in /proc/[0-9]*/exe; do readlink "$e" 2>/dev/null || true; done | grep -o "^$VERS/[^/]*" | sort -u || true)
+for d in "$VERS"/*; do
+  case "$(basename "$d")" in "$new"|"$cur") continue ;; esac
+  grep -qxF "$d" <<<"$used" || rm -rf "$d"
+done
 echo "updated to $new (new browser launches use it; running ones keep $cur until they close)"

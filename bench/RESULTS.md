@@ -59,3 +59,6 @@ The Radeon 780M works for Chrome in Docker with `/dev/dri` (`--use-angle=gl-egl`
 
 ## After council review 1 (2026-12-03)
 Launch now also sets `--disable-renderer-backgrounding --disable-background-timer-throttling --disable-backgrounding-occluded-windows` (agents share one window) and `--enable-unsafe-swiftshader` (WebGL exists, in software). `bx bench --runs 3`: all 7 cases 3/3 (cf-turnstile, cf-antibot, cf-background-tab, meta-ads, linkedin-ads, google-atc, webgl). Turnstile passes in a background tab too (3.1–9.3 s).
+
+## After council review 3 (2026-12-03)
+Chrome's stderr is now a pipe read by bx (DevTools URL from the child itself) instead of a log file. `bx bench --runs 3`: 6 cases 3/3, cf-antibot 2/3. A/B on cf-antibot, alternating the previous and new binary 4×3 runs: old 11/12, new 11/12. Cloudflare's antibot page occasionally challenges a burst of fresh profiles from one IP; it isn't a launch regression. Treat a single cf-antibot miss in a burst as noise; two misses in 3 runs as a real failure.

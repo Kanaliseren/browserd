@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use crate::cdp::Cdp;
@@ -73,11 +74,6 @@ impl Browser {
                 Err(e)
             }
         }
-    }
-
-    /// Like `alive`, without reaping: whether Chrome's pid still exists.
-    pub fn alive_now(&self) -> bool {
-        self.chrome.id().is_some_and(|pid| unsafe { libc::kill(pid as i32, 0) } == 0)
     }
 
     pub fn alive(&mut self) -> bool {
@@ -196,9 +192,9 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
     let logs = data_dir().join("logs");
     std::fs::create_dir_all(&logs)?;
     let log_path = logs.join(format!("{profile}.log"));
-    // Appended, so the previous run's crash reason survives a relaunch.
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
-    let start = log.metadata()?.len();
+    // Appended, so the previous run's crash reason survives a relaunch; restarted past 5 MB.
+    let big = std::fs::metadata(&log_path).is_ok_and(|m| m.len() > 5 << 20);
+    let mut log = tokio::fs::OpenOptions::new().create(true).append(!big).write(true).truncate(big).open(&log_path).await?;
     let mut chrome = Command::new(chrome_path())
         .args([
             format!("--user-data-dir={}", dir.display()),
@@ -226,28 +222,35 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
         .env("DISPLAY", format!(":{display}"))
         .env("TZ", timezone())
         .stdout(Stdio::null())
-        .stderr(log)
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .context("Chrome did not start (set BX_CHROME to its path)")?;
 
-    // The child announces its own DevTools address; reading it (not probing the port) means we
-    // never attach to some other process that grabbed the port first.
-    let mut ws = None;
-    for _ in 0..300 {
-        if let Ok(Some(status)) = chrome.try_wait() {
-            bail!("Chrome exited ({status}) before DevTools came up; see {}", log_path.display());
+    // This child's own stderr announces its DevTools address (on whichever interface it bound), so
+    // we never attach to another process on the port or another launch's line in a shared log.
+    // The pipe is copied to the log for Chrome's whole life.
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    let mut lines = tokio::io::BufReader::new(chrome.stderr.take().context("no stderr")?).lines();
+    tokio::spawn(async move {
+        let mut tx = Some(tx);
+        while let Ok(Some(line)) = lines.next_line().await {
+            if let Some(url) = line.strip_prefix("DevTools listening on ") {
+                tx.take().map(|t| t.send(url.trim().to_string()));
+            }
+            let _ = log.write_all(format!("{line}\n").as_bytes()).await;
         }
-        let new = std::fs::read(&log_path).ok().map(|b| String::from_utf8_lossy(&b[(start as usize).min(b.len())..]).into_owned()).unwrap_or_default();
-        if let Some(url) = new.lines().find_map(|l| l.strip_prefix("DevTools listening on ")) {
-            ws = Some(url.trim().to_string());
-            break;
+    });
+    let ws_url = match tokio::time::timeout(Duration::from_secs(30), rx).await {
+        Ok(Ok(url)) => url,
+        Ok(Err(_)) => {
+            terminate(&mut chrome).await;
+            bail!("Chrome exited before DevTools came up; see {}", log_path.display());
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    let Some(ws_url) = ws else {
-        terminate(&mut chrome).await;
-        bail!("Chrome's DevTools did not come up in 30 s (port {port} taken?); see {}", log_path.display());
+        Err(_) => {
+            terminate(&mut chrome).await;
+            bail!("Chrome's DevTools did not come up in 30 s (port {port} taken?); see {}", log_path.display());
+        }
     };
     let cdp = match Cdp::connect(&ws_url).await {
         Ok(c) => c,

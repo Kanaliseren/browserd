@@ -8,7 +8,6 @@ use anyhow::{Context, Result};
 
 use crate::browser::set_mode;
 
-
 fn dir() -> PathBuf {
     PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config/browserd/secrets")
 }
@@ -39,16 +38,21 @@ pub fn set(name: &str, field: &str, file: &str) -> Result<()> {
     let mut map = load(name)?;
     map.insert(field.into(), value.trim_end_matches(['\r', '\n']).into());
     // Written 0600 to a unique temp file, then renamed: never half-written or world-readable.
-    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
-    {
+    let mut r = [0u8; 8];
+    getrandom::fill(&mut r)?;
+    let tmp = p.with_extension(format!("tmp{}", r.iter().map(|x| format!("{x:02x}")).collect::<String>()));
+    let write = || -> Result<()> {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(toml::to_string(&map)?.as_bytes())?;
         f.sync_all()?;
-    }
-    std::fs::rename(&tmp, &p)?;
-    Ok(())
+        std::fs::rename(&tmp, &p)?;
+        Ok(())
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 pub fn get(name: &str, field: &str) -> Result<String> {

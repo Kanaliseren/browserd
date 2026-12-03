@@ -48,7 +48,6 @@ struct Handoff {
 struct Live {
     browser: Browser,
     touched: Instant,
-    seen: String,
     handoff: Option<Handoff>,
 }
 
@@ -85,6 +84,9 @@ pub async fn serve() -> Result<()> {
     let run_dir = run_dir();
     std::fs::create_dir_all(&run_dir)?;
     set_mode(&run_dir, 0o700);
+    // Logs name each profile's DevTools URL; profiles hold Nand's sessions.
+    std::fs::create_dir_all(data_dir())?;
+    set_mode(&data_dir(), 0o700);
     // One service at a time: a second one must not unlink the first one's socket.
     let lock = std::fs::File::create(run_dir.join("bx.lock"))?;
     lock.try_lock().map_err(|_| anyhow!("bx serve is already running"))?;
@@ -138,10 +140,17 @@ async fn sigterm() {
     s.recv().await;
 }
 
-/// `tailscale status`, read when needed (at boot, tailscaled may not be up yet).
+/// `tailscale status`, read on first need and kept once it answers (at boot, tailscaled may not
+/// be up yet). Bounded, since handoffs call it.
 async fn tailscale_self() -> Option<Value> {
-    let out = tokio::process::Command::new("tailscale").args(["status", "--json"]).output().await.ok()?;
-    serde_json::from_slice(&out.stdout).ok()
+    static STATUS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    if let Some(v) = STATUS.get() {
+        return Some(v.clone());
+    }
+    let cmd = tokio::process::Command::new("tailscale").args(["status", "--json"]).kill_on_drop(true).output();
+    let out = tokio::time::timeout(Duration::from_secs(5), cmd).await.ok()?.ok()?;
+    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    v["Self"]["DNSName"].is_string().then(|| STATUS.get_or_init(|| v).clone())
 }
 
 /// The tailnet HTTPS address the live view is published on.
@@ -195,12 +204,18 @@ fn slot(app: &App, profile: &str) -> Slot {
     app.slots.lock().unwrap().entry(profile.to_string()).or_default().clone()
 }
 
+/// The slot of a profile that has been started; never creates one (only `with_live` does).
+fn existing(app: &App, profile: &str) -> Option<Slot> {
+    app.slots.lock().unwrap().get(profile).cloned()
+}
+
 fn all_slots(app: &App) -> Vec<(String, Slot)> {
     app.slots.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
 }
 
 /// Closes browsers that died or sat idle, and expires handoffs nobody finished.
-/// Activity: a bx call, a tab URL/title change, or a CDP client attached to a tab (an agent).
+/// Activity: a bx call or a CDP client attached to a tab (an agent-browser session stays attached
+/// until it idles out). A forgotten tab with a ticking title doesn't count.
 async fn reaper(app: App) {
     let idle = Duration::from_secs(60 * env_num("BX_IDLE_MIN", 30));
     loop {
@@ -216,13 +231,8 @@ async fn reaper(app: App) {
                 }
             }
             let dead = !live.browser.alive();
-            if !dead {
-                let pages = live.browser.cdp.pages().await.unwrap_or_default();
-                let seen = format!("{pages:?}");
-                if seen != live.seen || pages.iter().any(|p| p["attached"] == true) {
-                    live.seen = seen;
-                    live.touched = Instant::now();
-                }
+            if !dead && live.browser.cdp.pages().await.unwrap_or_default().iter().any(|p| p["attached"] == true) {
+                live.touched = Instant::now();
             }
             let pending = live.handoff.as_ref().is_some_and(|h| h.state == HandoffState::Pending);
             if dead || (!pending && live.touched.elapsed() > idle) {
@@ -273,6 +283,18 @@ fn valid(profile: &str) -> Result<()> {
 /// Runs `f` on the profile's running browser, starting it first if needed.
 async fn with_live<T>(app: &App, profile: &str, f: impl AsyncFnOnce(&mut Live) -> Result<T>) -> Result<T> {
     valid(profile)?;
+    // In its own task: if the client disconnects, this handler is dropped, and a Browser dropped
+    // mid-launch or mid-close would be SIGKILLed (kill_on_drop) while holding the profile.
+    let (a, p) = (app.clone(), profile.to_string());
+    let s = tokio::spawn(async move { ensure(&a, &p).await }).await.map_err(|e| anyhow!("launch task failed: {e}"))??;
+    let mut guard = s.lock().await;
+    let live = guard.as_mut().context("the browser was stopped meanwhile; retry")?;
+    live.touched = Instant::now();
+    f(live).await
+}
+
+/// Starts the profile's browser unless it is running (replacing a dead one); returns its slot.
+async fn ensure(app: &App, profile: &str) -> Result<Slot> {
     if app.closing.load(Ordering::SeqCst) {
         bail!("service is shutting down; retry in a few seconds");
     }
@@ -301,11 +323,13 @@ async fn with_live<T>(app: &App, profile: &str, f: impl AsyncFnOnce(&mut Live) -
             bail!("{max} browsers already open ({}); `bx stop -p <name>` one you own first", running.join(", "));
         }
         let browser = Browser::launch(profile, &data_dir().join("profiles").join(profile)).await?;
-        *guard = Some(Live { browser, touched: Instant::now(), seen: String::new(), handoff: None });
+        *guard = Some(Live { browser, touched: Instant::now(), handoff: None });
     }
-    let live = guard.as_mut().expect("just started");
-    live.touched = Instant::now();
-    f(live).await
+    if let Some(live) = guard.as_mut() {
+        live.touched = Instant::now();
+    }
+    drop(guard);
+    Ok(s)
 }
 
 fn describe(live: &Live) -> Value {
@@ -328,17 +352,22 @@ async fn stop(State(app): State<App>, Json(r): Json<Req>) -> Response {
     if let Err(e) = valid(&r.profile) {
         return reply(Err(e));
     }
-    let s = slot(&app, &r.profile);
-    let mut guard = s.lock().await;
-    // Closed while the slot stays locked, so a start for this profile waits for Chrome to exit.
-    let stopped = match guard.take() {
-        Some(live) => {
-            live.handoff.iter().for_each(|h| retire(&app, h));
-            live.browser.close().await;
-            json!(r.profile)
+    let Some(s) = existing(&app, &r.profile) else { return reply(Ok(json!({ "stopped": null }))) };
+    // In its own task, so a client that disconnects can't cut the graceful close short.
+    let stopped = tokio::spawn(async move {
+        let mut guard = s.lock().await;
+        // Closed while the slot stays locked, so a start for this profile waits for Chrome to exit.
+        match guard.take() {
+            Some(live) => {
+                live.handoff.iter().for_each(|h| retire(&app, h));
+                live.browser.close().await;
+                json!(r.profile)
+            }
+            None => Value::Null,
         }
-        None => Value::Null,
-    };
+    })
+    .await
+    .unwrap_or(Value::Null);
     reply(Ok(json!({ "stopped": stopped })))
 }
 
@@ -356,24 +385,32 @@ async fn list(State(app): State<App>) -> Response {
     reply(Ok(json!({ "running": running, "profiles": profiles })))
 }
 
-/// Every tab of the profile with what it shows (ok, challenge, blocked). Queried outside the slot lock.
-async fn tabs(app: &App, profile: &str) -> Result<Value> {
+/// Every tab of the profile with what it shows (ok, challenge, blocked). Queried outside the slot
+/// lock, finished by `deadline` (tabs not reached read "unknown").
+/// Runs in its own task, so a disconnecting client never drops an eval between attach and detach.
+async fn tabs(app: &App, profile: &str, deadline: Instant) -> Result<Value> {
     valid(profile)?;
     let cdp = {
-        let s = slot(app, profile);
+        let s = existing(app, profile).context("not running; `bx start` first")?;
         let mut g = s.lock().await;
-        let live = g.as_mut().filter(|l| l.browser.alive_now()).context("not running; `bx start` first")?;
+        // alive() reaps: a Chrome that just exited must not read as running (its CDP would hang).
+        let live = g.as_mut().context("not running; `bx start` first")?;
+        if !live.browser.alive() {
+            bail!("the browser exited; `bx start` restarts it");
+        }
         live.touched = Instant::now();
         live.browser.cdp.clone()
     };
+    tokio::spawn(scan(cdp, deadline)).await?
+}
+
+async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant) -> Result<Value> {
     let mut out = vec![];
     for p in cdp.pages().await? {
         let id = p["targetId"].as_str().unwrap_or_default();
         // A tab stuck on an alert or a hung renderer must not stall `bx check` / `bx wait`.
-        let state = tokio::time::timeout(Duration::from_secs(3), cdp.eval(id, DETECT))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
+        let left = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));
+        let state = if left.is_zero() { None } else { cdp.eval(id, DETECT, left).await.ok() }
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or("unknown".into());
         out.push(json!({ "url": p["url"], "title": p["title"], "state": state }));
@@ -382,34 +419,40 @@ async fn tabs(app: &App, profile: &str) -> Result<Value> {
 }
 
 async fn check(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    reply(tabs(&app, &r.profile).await.map(|t| json!({ "profile": r.profile, "tabs": t })))
+    reply(tabs(&app, &r.profile, Instant::now() + Duration::from_secs(20)).await.map(|t| json!({ "profile": r.profile, "tabs": t })))
 }
 
 async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
+    if r.cancel {
+        return reply(cancel(&app, &r).await);
+    }
+    let base = live_base().await; // before the slot lock: it may call tailscale
     let run_dir = app.run_dir.clone();
     let res = with_live(&app, &r.profile, async |live| {
-        if r.cancel {
-            if let Some(h) = live.handoff.as_mut().filter(|h| h.state == HandoffState::Pending && r.id.as_ref().is_none_or(|id| *id == h.id)) {
-                h.state = HandoffState::Cancelled;
-                app.tokens.lock().unwrap().remove(&h.token);
-                live.browser.stop_vnc();
-            }
-            return Ok(json!({ "profile": r.profile, "handoff": "cancelled" }));
-        }
         let target = match &r.url {
-            Some(url) => {
-                let pages = live.browser.cdp.pages().await?;
-                let hit = pages.iter().find(|p| p["url"] == url.as_str()).or_else(|| pages.iter().find(|p| p["url"].as_str().is_some_and(|u| u.contains(url.as_str()))));
-                Some(hit.and_then(|p| p["targetId"].as_str()).with_context(|| format!("no tab with URL {url} (see `bx check`)"))?.to_string())
-            }
+            Some(url) => Some(find_tab(&live.browser.cdp.pages().await?, url)?),
             None => None,
         };
         // One handoff per profile (one screen). A repeat call for the same tab gets the same link;
         // anything else is refused before Nand's view changes.
-        if let Some(h) = live.handoff.as_mut().filter(|h| state_name(h) == "pending") {
+        let current = live.handoff.as_ref().filter(|h| state_name(h) == "pending");
+        let repeat = current.is_some();
+        if let Some(h) = current {
             if h.target.is_none() || h.target != target {
-                bail!("Nand is already handling another handoff on this profile ({}); `bx wait --id <yours>` or retry in a minute", h.reason);
+                bail!("Nand is already handling another handoff on this profile ({}); retry in a minute", h.reason);
             }
+        } else {
+            // A fresh x11vnc, so no viewer of an earlier handoff stays connected to this screen.
+            live.browser.stop_vnc();
+        }
+        // The agent's tab goes to the front, so Nand sees the right page.
+        if let Some(id) = &target {
+            live.browser.cdp.call("Target.activateTarget", json!({ "targetId": id }), None).await?;
+        }
+        live.browser.vnc_socket(&run_dir).await?;
+        // Recorded only once the screen is ready, so a failed setup never blocks other handoffs.
+        if repeat {
+            let h = live.handoff.as_mut().expect("pending");
             if !r.reason.is_empty() {
                 h.reason = r.reason.clone();
             }
@@ -417,21 +460,45 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             if let Some(old) = &live.handoff {
                 retire(&app, old);
             }
-            let t = token();
+            let t = hex(24);
             app.tokens.lock().unwrap().insert(t.clone(), r.profile.clone());
-            let id = t[..8].to_string();
-            live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target: target.clone(), created: Instant::now(), state: HandoffState::Pending });
+            let id = hex(4); // the agent's handle; independent of the secret link token
+            live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending });
         }
-        // The agent's tab goes to the front, so Nand sees the right page.
-        if let Some(id) = &target {
-            live.browser.cdp.call("Target.activateTarget", json!({ "targetId": id }), None).await?;
-        }
-        live.browser.vnc_socket(&run_dir).await?;
         let h = live.handoff.as_ref().expect("set above");
-        Ok(json!({ "profile": r.profile, "id": h.id, "url": format!("{}/live/{}", live_base().await, h.token), "expires_min": handoff_ttl().as_secs() / 60 }))
+        Ok(json!({ "profile": r.profile, "id": h.id, "url": format!("{base}/live/{}", h.token), "expires_min": handoff_ttl().as_secs() / 60 }))
     })
     .await;
     reply(res)
+}
+
+/// The tab showing `url`: an exact match, else the only tab whose URL contains it. Ambiguity is an
+/// error, so a handoff never brings another agent's tab to the front.
+fn find_tab(pages: &[Value], url: &str) -> Result<String> {
+    let exact: Vec<&Value> = pages.iter().filter(|p| p["url"] == url).collect();
+    let hits = if exact.is_empty() { pages.iter().filter(|p| p["url"].as_str().is_some_and(|u| u.contains(url))).collect() } else { exact };
+    match hits.as_slice() {
+        [one] => Ok(one["targetId"].as_str().context("tab without id")?.to_string()),
+        [] => bail!("no tab with URL {url} (see `bx check`)"),
+        _ => bail!("{} tabs show {url}; pass your tab's full URL (`get url`), or wait until the other agent's tab moves on", hits.len()),
+    }
+}
+
+/// Cancels the agent's own pending handoff (by id) without starting a browser.
+async fn cancel(app: &App, r: &Req) -> Result<Value> {
+    valid(&r.profile)?;
+    let id = r.id.as_deref().context("--cancel needs --id (the id `bx handoff` printed), so it never ends another agent's handoff")?;
+    let none = json!({ "profile": r.profile, "handoff": "none" });
+    let Some(s) = existing(app, &r.profile) else { return Ok(none) };
+    let mut g = s.lock().await;
+    let Some(live) = g.as_mut() else { return Ok(none) };
+    let Some(h) = live.handoff.as_mut().filter(|h| state_name(h) == "pending" && h.id == id) else {
+        return Ok(none);
+    };
+    h.state = HandoffState::Cancelled;
+    app.tokens.lock().unwrap().remove(&h.token);
+    live.browser.stop_vnc();
+    Ok(json!({ "profile": r.profile, "handoff": "cancelled" }))
 }
 
 /// Waits up to `timeout` s (default 100, so it fits an agent's tool-call limit) for the handoff
@@ -441,11 +508,16 @@ async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
         return reply(Err(e));
     }
     let until = Instant::now() + Duration::from_secs(if r.timeout == 0 { 100 } else { r.timeout.min(540) });
+    // The final tab scan fits inside the timeout, so an agent's tool call never overruns.
+    let scan = Duration::from_secs(10).min((until - Instant::now()) / 4);
     loop {
         let state = {
-            let s = slot(&app, &r.profile);
-            let mut g = s.lock().await;
-            let current = g.as_mut().and_then(|live| {
+            let s = existing(&app, &r.profile);
+            let mut g = match &s {
+                Some(s) => Some(s.lock().await),
+                None => None,
+            };
+            let current = g.as_mut().and_then(|g| g.as_mut()).and_then(|live| {
                 live.touched = Instant::now();
                 live.handoff.as_ref().filter(|h| r.id.as_ref().is_none_or(|id| *id == h.id)).map(state_name)
             });
@@ -453,16 +525,17 @@ async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
                 .or_else(|| r.id.as_ref().and_then(|id| app.ended.lock().unwrap().get(id).copied()))
                 .unwrap_or("none")
         };
-        if state != "pending" || Instant::now() >= until {
-            let t = tabs(&app, &r.profile).await.unwrap_or(json!([]));
+        if state != "pending" || Instant::now() + scan >= until {
+            let t = tabs(&app, &r.profile, Instant::now() + scan).await.unwrap_or(json!([]));
             return reply(Ok(json!({ "profile": r.profile, "handoff": state, "tabs": t })));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 
-fn token() -> String {
-    let mut b = [0u8; 24];
+/// `n` random bytes as hex.
+fn hex(n: usize) -> String {
+    let mut b = vec![0u8; n];
     getrandom::fill(&mut b).expect("random");
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
@@ -534,26 +607,28 @@ async fn live_ws(State(app): State<App>, headers: HeaderMap, Path(token): Path<S
     }
     let Some(s) = by_token(&app, &token).await else { return StatusCode::NOT_FOUND.into_response() };
     // Validated and connected under the slot lock, so a link can never reach a later handoff's screen.
-    let vnc = {
+    let (vnc, deadline) = {
         let mut g = s.lock().await;
         let Some(live) = g.as_mut() else { return StatusCode::NOT_FOUND.into_response() };
-        if !live.handoff.as_ref().is_some_and(|h| h.token == token && state_name(h) == "pending") {
+        let Some(h) = live.handoff.as_ref().filter(|h| h.token == token && state_name(h) == "pending") else {
             return StatusCode::NOT_FOUND.into_response();
-        }
+        };
+        let deadline = h.created + handoff_ttl();
         let sock = match live.browser.vnc_socket(&app.run_dir).await {
             Ok(p) => p,
             Err(e) => return reply(Err(e)),
         };
         match tokio::net::UnixStream::connect(&sock).await {
-            Ok(v) => v,
+            Ok(v) => (v, deadline),
             Err(e) => return reply(Err(e.into())),
         }
     };
-    ws.protocols(["binary"]).on_upgrade(move |socket| pump(socket, vnc)) // ends when x11vnc stops
+    // Ends when x11vnc stops (Done, cancel, a new handoff) or the handoff's TTL runs out.
+    ws.protocols(["binary"]).on_upgrade(move |socket| pump(socket, vnc, deadline))
 }
 
-/// websockify: WebSocket binary frames <-> the VNC byte stream.
-async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream) {
+/// websockify: WebSocket binary frames <-> the VNC byte stream, until `deadline`.
+async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant) {
     use futures_util::{SinkExt, StreamExt};
     let (mut tx, mut rx) = ws.split();
     let (mut vr, mut vw) = vnc.into_split();
@@ -577,5 +652,5 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream) {
             }
         }
     };
-    tokio::select! { _ = up => {}, _ = down => {} }
+    tokio::select! { _ = up => {}, _ = down => {}, _ = tokio::time::sleep_until(deadline.into()) => {} }
 }

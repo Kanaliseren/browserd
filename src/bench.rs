@@ -130,7 +130,7 @@ async fn drive(cdp: &Cdp, id: &str, case: &Case) -> Result<(String, f64, String)
     let mut state = "wait".to_string();
     while t0.elapsed() < Duration::from_secs(45) {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        state = cdp.eval(id, &probe).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or("wait".into());
+        state = cdp.eval(id, &probe, Duration::from_secs(10)).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or("wait".into());
         if state == "pass" {
             break;
         }

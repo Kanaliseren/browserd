@@ -53,8 +53,8 @@ enum Cmd {
         /// Your tab's URL (`bx ab -s <session> -- get url`); brought to the front for Nand.
         #[arg(long)]
         url: Option<String>,
-        /// Cancel the open handoff (yours: pass --id) instead.
-        #[arg(long)]
+        /// Cancel your handoff instead (needs --id).
+        #[arg(long, requires = "id")]
         cancel: bool,
         /// With --cancel: the handoff id `bx handoff` printed.
         #[arg(long)]
@@ -134,8 +134,9 @@ async fn run() -> Result<()> {
             use std::os::unix::process::CommandExt;
             let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
             let err = std::process::Command::new("agent-browser")
-                // Idle sessions detach after 10 min, so an abandoned agent doesn't keep Chrome "active".
-                .args(["--cdp", &v["port"].to_string(), "--session", &session, "--pin-tab", "--idle-timeout", "10m"])
+                // Chrome's own announced endpoint, not a port probe. Idle sessions detach after
+                // 10 min, so an abandoned agent doesn't keep Chrome "active".
+                .args(["--cdp", v["ws"].as_str().context("no ws url")?, "--session", &session, "--pin-tab", "--idle-timeout", "10m"])
                 .args(&args)
                 .exec();
             bail!("agent-browser did not run: {err}");
