@@ -345,6 +345,7 @@ fn describe(live: &Live) -> Value {
         "port": live.browser.port,
         "cdp": format!("http://127.0.0.1:{}", live.browser.port),
         "ws": live.browser.ws_url,
+        "agent_ws": live.browser.relay.ws_url,
         "display": format!(":{}", live.browser.display),
         "idle_s": live.touched.elapsed().as_secs(),
         "handoff": live.handoff.as_ref().filter(|h| h.state == HandoffState::Pending).map(|h| json!({ "reason": h.reason })),

@@ -39,8 +39,10 @@ $BX stop -p bare >/dev/null 2>&1
 $BX handoff -p bare >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } \
   || { [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" = 0 ] && echo "ok    handoff needs a tab, and starts nothing without one" || { echo "FAIL  bare handoff started a browser"; fails=$((fails+1)); }; }
 $BX handoff -p $P -s web-typo0001 >/dev/null 2>&1 && { echo "FAIL  handoff on a session with no page was accepted"; fails=$((fails+1)); } || echo "ok    handoff refuses a session with no page (typo)"
-S=$XDG_RUNTIME_DIR/shot.png; $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1
-[ "$(stat -c %a "$S" 2>/dev/null)" = 600 ] && ! $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1 && echo "ok    bx shot: 0600, never overwrites" || { echo "FAIL  bx shot file mode or overwrite"; fails=$((fails+1)); }
+# Agents' tabs have windows of their own, so a tab under other windows still renders.
+S=$XDG_RUNTIME_DIR/shot.png; t0=$(date +%s%N); $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+t0=$(date +%s%N); $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1; again=$?; ms2=$(( ($(date +%s%N) - t0) / 1000000 ))
+[ "$(stat -c %a "$S" 2>/dev/null)" = 600 ] && [ $ms -lt 3000 ] && [ $again -ne 0 ] && [ $ms2 -lt 1000 ] && echo "ok    bx shot: background tab in ${ms} ms, 0600, refuses to overwrite" || { echo "FAIL  bx shot (${ms} ms, mode $(stat -c %a "$S" 2>/dev/null), overwrite exit $again in ${ms2} ms)"; fails=$((fails+1)); }
 # Closing his last tab ends the handoff.
 $BX ab -p $P -s web-a0000009 -- open https://example.com/solo >/dev/null 2>&1
 ID=$($BX handoff -p $P -s web-a0000009 | jq -r .id); note_vnc; $BX ab -p $P -s web-a0000009 -- tab close >/dev/null 2>&1; sleep 1.5

@@ -5,6 +5,7 @@ mod bench;
 mod browser;
 mod cdp;
 mod daemon;
+mod relay;
 mod secrets;
 
 use anyhow::{Context, Result, bail};
@@ -155,7 +156,7 @@ async fn run() -> Result<()> {
             let err = std::process::Command::new("agent-browser")
                 // Chrome's own announced endpoint, not a port probe. Idle sessions detach after
                 // 10 min, so an abandoned agent doesn't keep Chrome "active".
-                .args(["--cdp", v["ws"].as_str().context("no ws url")?, "--session", &session, "--pin-tab", "--idle-timeout", "10m"])
+                .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", &session, "--pin-tab", "--idle-timeout", "10m"])
                 .args(&args)
                 .exec();
             bail!("agent-browser did not run: {err}");
@@ -201,19 +202,29 @@ async fn run() -> Result<()> {
         Cmd::Secret(SecretCmd::List) => json!(secrets::list()?),
         Cmd::Shot { p, session, path } => {
             use base64::Engine;
-            let target = session_tab(&p.profile, &session).await?;
-            let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
-            let cdp = cdp::Cdp::connect(v["ws"].as_str().context("no ws url")?).await?;
-            let a = cdp.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None).await?;
-            let sid = a["sessionId"].as_str().context("no session id")?.to_string();
-            let shot = cdp.call("Page.captureScreenshot", json!({ "format": "png" }), Some(&sid)).await;
-            let _ = cdp.call("Target.detachFromTarget", json!({ "sessionId": sid }), None).await;
-            let png = base64::engine::general_purpose::STANDARD.decode(shot?["data"].as_str().context("no image")?)?;
-            // Owner-only and never over an existing file: it may show a signed-in page.
             use std::io::Write;
             use std::os::unix::fs::OpenOptionsExt;
+            // Owner-only and never over an existing file: it may show a signed-in page. Created
+            // first, so a taken path fails at once instead of after the capture.
             let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).with_context(|| format!("cannot create {path} (it must not exist yet)"))?;
-            f.write_all(&png)?;
+            let png = async {
+                let target = session_tab(&p.profile, &session).await?;
+                let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
+                let cdp = cdp::Cdp::connect(v["ws"].as_str().context("no ws url")?).await?;
+                let a = cdp.call("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None).await?;
+                let sid = a["sessionId"].as_str().context("no session id")?.to_string();
+                let shot = cdp.call("Page.captureScreenshot", json!({ "format": "png" }), Some(&sid)).await;
+                let _ = cdp.call("Target.detachFromTarget", json!({ "sessionId": sid }), None).await;
+                anyhow::Ok(base64::engine::general_purpose::STANDARD.decode(shot?["data"].as_str().context("no image")?)?)
+            }
+            .await;
+            let png = match png.and_then(|png| Ok(f.write_all(&png).map(|_| png)?)) {
+                Ok(png) => png,
+                Err(e) => {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(e);
+                }
+            };
             json!({ "saved": path, "bytes": png.len() })
         }
         Cmd::Totp { name } => {
@@ -229,7 +240,7 @@ async fn run() -> Result<()> {
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
     let v = call("POST", "/start", json!({ "profile": profile })).await?;
     let out = tokio::process::Command::new("agent-browser")
-        .args(["--cdp", v["ws"].as_str().context("no ws url")?, "--session", session, "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
+        .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", session, "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
         .output()
         .await
         .context("agent-browser did not run")?;

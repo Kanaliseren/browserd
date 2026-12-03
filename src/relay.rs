@@ -1,0 +1,107 @@
+//! The CDP endpoint agents get (`bx ab`): a relay to Chrome that opens every tab an agent creates
+//! in a window of its own. Chrome draws only the front tab of each window, so agents' tabs in one
+//! shared window stalled in the background (no frames: screenshots timed out, clicks took ~5 s).
+//! Alone in its window, a tab stays in front and keeps rendering even under other windows.
+
+use anyhow::Result;
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+
+pub struct Relay {
+    /// What agents connect to, in place of Chrome's own `ws_url`.
+    pub ws_url: String,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.task.abort(); // open connections end with Chrome
+    }
+}
+
+/// Bound before Chrome starts, so nothing can fail after it is running.
+pub async fn bind() -> Result<TcpListener> {
+    Ok(TcpListener::bind(("127.0.0.1", 0)).await?)
+}
+
+pub fn serve(listener: TcpListener, chrome_ws: &str) -> Relay {
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or_default();
+    // ws://127.0.0.1:<chrome port>/devtools/browser/<id> -> same path on our port.
+    let path = chrome_ws.split("://").nth(1).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("/");
+    let ws_url = format!("ws://127.0.0.1:{port}{path}");
+    let upstream = chrome_ws.to_string();
+    let task = tokio::spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let upstream = upstream.clone();
+            tokio::spawn(async move {
+                let _ = pipe(tcp, &upstream).await;
+            });
+        }
+    });
+    Relay { ws_url, task }
+}
+
+async fn pipe(tcp: TcpStream, upstream: &str) -> Result<()> {
+    // No size limits: full-page screenshots arrive as one large message.
+    let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
+    let agent = tokio_tungstenite::accept_async_with_config(tcp, Some(config)).await?;
+    let (chrome, _) = tokio_tungstenite::connect_async_with_config(upstream, Some(config), false).await?;
+    let (mut to_agent, mut from_agent) = agent.split();
+    let (mut to_chrome, mut from_chrome) = chrome.split();
+    let up = async {
+        while let Some(Ok(m)) = from_agent.next().await {
+            if to_chrome.send(own_window(m)).await.is_err() {
+                break;
+            }
+        }
+        let _ = to_chrome.close().await;
+    };
+    let down = async {
+        while let Some(Ok(m)) = from_chrome.next().await {
+            if to_agent.send(m).await.is_err() {
+                break;
+            }
+        }
+        let _ = to_agent.close().await;
+    };
+    tokio::select! {
+        _ = up => {}
+        _ = down => {}
+    }
+    Ok(())
+}
+
+/// `Target.createTarget` from an agent opens a new window instead of a tab in the focused one.
+fn own_window(m: Message) -> Message {
+    let Message::Text(text) = &m else { return m };
+    if !text.contains("Target.createTarget") {
+        return m;
+    }
+    let Ok(mut v) = serde_json::from_str::<Value>(text) else { return m };
+    if v["method"] != "Target.createTarget" || v.get("sessionId").is_some() {
+        return m;
+    }
+    v["params"]["newWindow"] = json!(true);
+    Message::text(v.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_browser_level_create_target_is_rewritten() {
+        let out = |s: &str| match own_window(Message::text(s)) {
+            Message::Text(t) => serde_json::from_str::<Value>(&t).unwrap(),
+            _ => unreachable!(),
+        };
+        assert_eq!(out(r#"{"id":1,"method":"Target.createTarget","params":{"url":"about:blank"}}"#)["params"]["newWindow"], true);
+        assert_eq!(out(r#"{"id":2,"method":"Target.createTarget"}"#)["params"]["newWindow"], true);
+        assert!(out(r#"{"id":3,"method":"Target.createTarget","params":{},"sessionId":"S"}"#)["params"].get("newWindow").is_none());
+        assert!(out(r#"{"id":4,"method":"Runtime.evaluate","params":{"expression":"'Target.createTarget'"}}"#)["params"].get("newWindow").is_none());
+    }
+}

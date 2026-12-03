@@ -69,3 +69,7 @@ Nand signed into Google on profile `default` through the live view. `google-sign
 Live-view gotcha found on the way: riz-server is a tagged Tailscale node (`tag:riz-server`), so its "owner" is the tag and live views refused Nand. `BX_LIVE_USER` is now set (README); a tagged node no longer guesses an owner.
 
 x11vnc leak: each killed x11vnc left 62 SysV shm segments; a day of handoff tests exhausted the 4096 limit and x11vnc couldn't start. Orphans removed; x11vnc runs with `-noshm`; bench/handoff/run.sh fails on any leak.
+
+## 2026-12-03: a window per agent tab
+
+Agents' tabs shared one window, so all but the front one got no frames: `bx shot` timed out (~20 s), agent-browser `screenshot` timed out, clicks took ~5 s. `bx ab` now connects through a relay in the service that adds `newWindow: true` to agents' `Target.createTarget`. Covered windows keep rendering on Xvfb (no occlusion tracking): two agents plus `tab new`, each in its own window; `bx shot` 40–60 ms on a covered tab, click 10 ms, agent-browser `screenshot` 0.1 s. Windows open at 0,0 at full size, so `screenX` stays 0 (an off-screen window, 3000 px left, also rendered but would show `screenX > screen.width`). `bx bench --fresh`: 6/7 at 3/3, cf-antibot 2/3 (known noise, see the A/B above); google-signin 3/3 on the restarted service; `bench/handoff/run.sh` 13/13.

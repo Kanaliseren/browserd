@@ -17,6 +17,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use crate::cdp::Cdp;
+use crate::relay::{self, Relay};
 
 pub const SCREEN: (u32, u32) = (1920, 1080);
 
@@ -46,6 +47,8 @@ pub struct Browser {
     pub port: u16,
     pub ws_url: String,
     pub cdp: Arc<Cdp>,
+    /// Agents' endpoint (`bx ab`): every tab they create gets its own window.
+    pub relay: Relay,
     xvfb: Child,
     chrome: Child,
     vnc: Option<(Child, PathBuf)>,
@@ -62,10 +65,12 @@ impl Browser {
         if !prefs.exists() {
             std::fs::write(&prefs, r#"{"session":{"restore_on_startup":1}}"#)?;
         }
+        let listener = relay::bind().await?;
         let (mut xvfb, display) = start_xvfb().await?;
         match start_chrome(profile, dir, display).await {
             Ok((chrome, port, ws_url, cdp)) => {
-                let b = Browser { profile: profile.into(), display, port, ws_url, cdp, xvfb, chrome, vnc: None };
+                let relay = relay::serve(listener, &ws_url);
+                let b = Browser { profile: profile.into(), display, port, ws_url, cdp, relay, xvfb, chrome, vnc: None };
                 b.close_restored_tabs().await;
                 Ok(b)
             }
