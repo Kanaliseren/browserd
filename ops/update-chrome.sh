@@ -39,7 +39,7 @@ reject() { echo "kept $cur: $1" >&2; [ "$created" = 1 ] && rm -rf "${VERS:?}/$ne
 # A run that errored (tooling, launch, network) measured nothing: try again next time.
 ! grep -h 'error:' "$tmp/$new.txt" "$tmp/$cur.txt" >&2 || reject "bench errors (above)"
 # Every fresh case (no `profile =`) must have a result on both builds.
-want=$(bx bench --fresh --list | sort)
+want=$(bx bench --fresh --list | sort) || reject "cannot list bench cases"
 [ -n "$want" ] && [ "$(cut -d' ' -f1 <<<"$r_new")" = "$want" ] && [ "$(cut -d' ' -f1 <<<"$r_cur")" = "$want" ] || reject "bench did not run every case on both builds"
 [ "$(awk '{s+=$2} END {print s+0}' <<<"$r_new")" -gt 0 ] || reject "$new passed nothing"
 worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 || ($3 > 0 && $2 == 0) {print $1}')
