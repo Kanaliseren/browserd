@@ -471,7 +471,8 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             (Some(t), _) if pages.iter().any(|p| p["targetId"] == t.as_str()) => Some(t.clone()),
             (Some(_), _) => bail!("your session's tab is gone; `bx ab -s <session> -- tab new <url>` first"),
             (None, Some(url)) => Some(find_tab(&pages, url)?),
-            (None, None) => None,
+            // Without a tab there's nothing to keep in front for Nand, or to end the handoff with.
+            (None, None) => bail!("name your tab: `bx handoff -s <session>` (or --url)"),
         };
         // One handoff per profile (one screen). A repeat call for the same tab gets the same link;
         // anything else is refused before Nand's view changes.
@@ -538,7 +539,7 @@ impl Front {
 /// While handoff `id` is pending, keeps Nand's tabs in front of tabs other agents open or select
 /// (his view is the whole screen). Two loops share his tabs: one answers Chrome's `targetCreated`
 /// events at once (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL),
-/// one checks every 0.3 s that one of his tabs is in front (visible and holding the keyboard) and
+/// one checks every 0.15 s that one of his tabs is in front (visible and holding the keyboard) and
 /// cancels the handoff when his last tab is closed.
 async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, known: std::collections::HashSet<String>) {
     let front = Arc::new(StdMutex::new(Front { family: vec![target.clone()], last: target, known }));
@@ -576,7 +577,8 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
     };
     let (f, c) = (front, cdp);
     let sweep = async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(300));
+        // No CDP event says "another tab was selected", so this poll is the bound for that case.
+        let mut tick = tokio::time::interval(Duration::from_millis(150));
         loop {
             tick.tick().await;
             let Ok(pages) = c.pages().await else { return };

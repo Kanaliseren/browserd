@@ -110,7 +110,7 @@ async fn one(case: &Case) -> Result<(String, f64, String)> {
     r
 }
 
-async fn drive(cdp: &Cdp, id: &str, case: &Case) -> Result<(String, f64, String)> {
+async fn drive(cdp: &std::sync::Arc<Cdp>, id: &str, case: &Case) -> Result<(String, f64, String)> {
     let chrome = cdp.call("Browser.getVersion", json!({}), None).await?["product"].as_str().unwrap_or_default().to_string();
     let a = cdp.call("Target.attachToTarget", json!({ "targetId": id, "flatten": true }), None).await?;
     let session = a["sessionId"].as_str().context("no session")?.to_string();

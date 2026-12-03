@@ -106,7 +106,15 @@ impl Cdp {
     /// Evaluates `expr` in a tab's main world and returns its value, giving up after `limit`.
     /// The limit is applied inside, so the tab is always detached again: a session left attached
     /// would count as an agent and keep the browser from idling out.
-    pub async fn eval(&self, target_id: &str, expr: &str, limit: Duration) -> Result<Value> {
+    ///
+    /// Runs in its own task, so a caller that is dropped (a cancelled request or loop) can't stop it
+    /// between attach and detach.
+    pub async fn eval(self: &Arc<Self>, target_id: &str, expr: &str, limit: Duration) -> Result<Value> {
+        let (me, t, e) = (self.clone(), target_id.to_string(), expr.to_string());
+        tokio::spawn(async move { me.eval_attached(&t, &e, limit).await }).await?
+    }
+
+    async fn eval_attached(&self, target_id: &str, expr: &str, limit: Duration) -> Result<Value> {
         let a = self.call("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), None).await?;
         let session = a["sessionId"].as_str().context("no session id")?.to_string();
         let r = tokio::time::timeout(

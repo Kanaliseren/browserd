@@ -22,7 +22,9 @@ expect() { local got; sleep "$2"; got=$(front); if [[ $got == *"$3"* ]]; then ec
 agent_tab() { $BX ab -p $P -s "web-$(openssl rand -hex 4)" -- open "$1" >/dev/null 2>&1; }
 $BX ab -p $P -s web-a0000001 -- open https://example.com/ >/dev/null 2>&1; PORT=$($BX port -p $P)
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc
-agent_tab https://example.net/;                       expect "agent tab during handoff -> handoff tab" 1.5 example.com
+$BX ab -p $P -s web-b0000001 -- open https://example.net/ >/dev/null 2>&1; expect "agent tab during handoff -> handoff tab" 1.5 example.com
+T=$($BX ab -p $P -s web-b0000001 -- tab list --json | jq -r '.data.tabs[] | select(.active) | .tabId')
+$BX ab -p $P -s web-b0000001 -- tab "$T" >/dev/null 2>&1; expect "agent selects its existing tab -> handoff tab" 0.6 example.com
 VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
 python3 $H/keys.py "$VNC" ctrl+t;                     expect "Nand ctrl+T stays in front" 1.5 chrome://newtab
 agent_tab https://example.edu/;                       expect "agent tab -> Nand's new tab" 1.5 chrome://newtab
@@ -33,6 +35,7 @@ node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in fr
 agent_tab https://example.info/;                      expect "agent tab -> Nand's popup" 1.5 example.org/popup
 $BX handoff -p $P -s web-a0000001 >/dev/null;         expect "repeat handoff leaves the popup in front" 1 example.org/popup
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
+$BX handoff -p $P >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } || echo "ok    handoff needs a tab (-s or --url)"
 # Closing his last tab ends the handoff.
 $BX ab -p $P -s web-a0000009 -- open https://example.com/solo >/dev/null 2>&1
 ID=$($BX handoff -p $P -s web-a0000009 | jq -r .id); note_vnc; $BX ab -p $P -s web-a0000009 -- tab close >/dev/null 2>&1; sleep 1.5

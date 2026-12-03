@@ -20,3 +20,6 @@ Round 9 findings and fixes: "Results" in research/council-review-9.md. Verify th
 
 Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypresses over x11vnc); run it in your sandbox build.
 
+
+## Results
+Sol 8: (1) an existing tab another agent selects wasn't caught until the poll (no CDP event exists; sweep now 0.15 s, documented; harness covers it); (2) a cancelled focus check could leave a tab attached forever (fixed: Cdp::eval runs attach/eval/detach in its own task, so every caller is cancellation-safe); (3) bare `bx handoff` had no tab to protect (fixed: -s or --url required). bench/handoff/run.sh: 11 checks pass.
