@@ -42,7 +42,7 @@ The profile keeps the session afterwards, so this should be rare. Don't try to s
 ## Stored logins
 
 - `bx secret list`: names and fields, no values.
-- Fill: `bx ab -s <name> -- fill @e5 "$(bx secret get meta password)"`; 2FA: `fill @e7 "$(bx totp meta)"`. Keep them inside `$(…)` so values never land in your output.
+- Fill, in one command: `v=$(bx secret get meta password) && bx ab -s <name> -- fill @e5 -- "$v"`; 2FA: `v=$(bx totp meta) && bx ab -s <name> -- fill @e7 -- "$v"`. The `&&` skips the fill if the lookup fails (an empty fill clears the field), `--` keeps a value that starts with `-` from being read as an option, and the value never lands in your output.
 - Ask Nand for a login only when a page needs one: T3 `request_secret` with `delivery: "file"`, one field each (username, password, totp seed if he has one). Then `bx secret set <site> <field> --file <path>` and delete the file.
 - Never print secret values in chat, logs, commits or screenshots.
 
