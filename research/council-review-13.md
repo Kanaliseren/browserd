@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Sol 8: the updater unit's PATH lacked agent-browser, so the agent-path bench errored on both builds and promotion could still pass (fixed: pnpm bin on the unit's PATH, the script exits without agent-browser and rejects any bench run with `error:`; checked under the unit's PATH via systemd-run); `p--a` + `web-1` collided with `p` + `a--web-1` (fixed: length-prefixed `p<len>-<profile>-<session>`, repro now gets two tabs).

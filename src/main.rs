@@ -237,9 +237,10 @@ async fn run() -> Result<()> {
 }
 
 /// agent-browser's session names are global and pin a tab: scope them by profile, so one name
-/// used with two profiles gets a tab in each instead of `tab_gone`.
+/// used with two profiles gets a tab in each instead of `tab_gone`. The length prefix keeps every
+/// (profile, session) pair distinct, since both may contain `-`.
 fn ab_session(profile: &str, session: &str) -> String {
-    if profile == "default" { session.into() } else { format!("{profile}--{session}") }
+    if profile == "default" { session.into() } else { format!("p{}-{profile}-{session}", profile.len()) }
 }
 
 /// The CDP target id of the tab agent-browser session `session` is bound to.

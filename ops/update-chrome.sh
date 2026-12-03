@@ -4,6 +4,8 @@
 # to the current one. A new build is benched on throwaway profiles (BX_CHROME) before the symlink
 # moves; browsers already running keep their build (its dir is kept), new launches get the new one.
 set -euo pipefail
+# The bench drives cases through agent-browser, as agents do; without it nothing is tested.
+command -v agent-browser >/dev/null || { echo "agent-browser is not on PATH" >&2; exit 1; }
 OPT=~/.local/opt
 VERS=$OPT/chrome-versions
 mkdir -p "$VERS"
@@ -28,11 +30,14 @@ if [ ! -d "$VERS/$new" ]; then mv "$tmp/x" "$VERS/$new"; created=1; fi
 # Live third-party sites flake now and then, so the new build is compared with the current one,
 # back to back, case by case: it may lose one run per case, but must pass every case the current
 # build passes at least once.
-passes() { { BX_CHROME="$1" bx bench --fresh --runs 3 || true; } | awk 'NR>1 && $2 ~ /^[0-9]+\/[0-9]+$/ {split($2,a,"/"); print $1, a[1]}' | sort; }
-r_new=$(passes "$VERS/$new/opt/google/chrome/chrome")
-r_cur=$(passes "$VERS/$cur/opt/google/chrome/chrome")
+bench() { BX_CHROME="$VERS/$1/opt/google/chrome/chrome" bx bench --fresh --runs 3 >"$tmp/$1.txt" 2>&1 || true; }
+passes() { awk 'NR>1 && $2 ~ /^[0-9]+\/[0-9]+$/ {split($2,a,"/"); print $1, a[1]}' "$tmp/$1.txt" | sort; }
+bench "$new"; bench "$cur"
+r_new=$(passes "$new"); r_cur=$(passes "$cur")
 printf 'bench passes (case new current):\n%s\n' "$(join <(echo "$r_new") <(echo "$r_cur"))"
 reject() { echo "kept $cur: $1" >&2; [ "$created" = 1 ] && rm -rf "${VERS:?}/$new"; exit 1; }
+# A run that errored (tooling, launch, network) measured nothing: try again next time.
+! grep -h 'error:' "$tmp/$new.txt" "$tmp/$cur.txt" >&2 || reject "bench errors (above)"
 [ -n "$r_new" ] && [ "$(cut -d' ' -f1 <<<"$r_new")" = "$(cut -d' ' -f1 <<<"$r_cur")" ] || reject "bench did not run every case on both builds"
 [ "$(awk '{s+=$2} END {print s+0}' <<<"$r_new")" -gt 0 ] || reject "$new passed nothing"
 worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 || ($3 > 0 && $2 == 0) {print $1}')

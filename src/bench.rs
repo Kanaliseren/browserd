@@ -139,7 +139,7 @@ async fn as_agent(agent_ws: &str, case: &Case, probe: &str) -> Result<String> {
             .arg("--json")
             .kill_on_drop(true)
             .output();
-        let out = tokio::time::timeout(Duration::from_secs(60), run).await.context("agent-browser hung")??;
+        let out = tokio::time::timeout(Duration::from_secs(60), run).await.context("agent-browser hung")?.context("cannot run agent-browser (is it on PATH?)")?;
         let v: Value = serde_json::from_slice(&out.stdout).context("agent-browser gave no JSON")?;
         anyhow::ensure!(v["success"] == true, "agent-browser {}: {}", args[0], v["error"]);
         Ok(v["data"].clone())
