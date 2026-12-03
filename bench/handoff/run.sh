@@ -64,6 +64,8 @@ must $BX ab -p $P -s web-a0000005 -- click '#go'; agent_tab https://example.net/
 ID=$($BX handoff -p $P -s web-a0000005 | jq -r .id); note_vnc; expect "agent's popup stays in front at handoff" 1 example.org/oauth
 agent_tab https://example.org/later;                  expect "agent tab -> the popup" 1.5 example.org/oauth
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
+# Right after a cancel (well inside the focus task's old 500 ms poll), another tab takes the screen.
+node $H/front.mjs "$PORT" activate example.edu;        expect "a cancelled handoff no longer takes the screen" 1 example.edu
 # Closing his last tab ends the handoff.
 $BX ab -p $P -s web-a0000009 -- open https://example.com/solo >/dev/null 2>&1
 ID=$($BX handoff -p $P -s web-a0000009 | jq -r .id); note_vnc; $BX ab -p $P -s web-a0000009 -- tab close >/dev/null 2>&1; sleep 1.5

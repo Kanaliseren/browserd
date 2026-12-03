@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Sol 9: (1) a done/cancelled handoff's focus task kept running up to 500 ms and pulled the screen back (5/5 in Sol's sandbox). Fixed: each handoff has an `active` flag, cleared the moment it ends (done, cancel, expiry, replaced, browser closed); the focus task checks it before every activation and exits within 50 ms. Harness: "a cancelled handoff no longer takes the screen" (fails 2/2 on 3db2e3a, passes 2/2). (2) the sweep could prune a tab the event loop adopted after its snapshot, dropping it for good. Fixed: only tabs that were in the family before the snapshot are pruned.

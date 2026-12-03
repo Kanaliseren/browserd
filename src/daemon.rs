@@ -43,6 +43,15 @@ struct Handoff {
     target: Option<String>,
     created: Instant,
     state: HandoffState,
+    /// Cleared the moment it ends, so its focus task never moves the screen afterwards.
+    active: Arc<AtomicBool>,
+}
+
+impl Handoff {
+    fn end(&mut self, state: HandoffState) {
+        self.state = state;
+        self.active.store(false, Ordering::SeqCst);
+    }
 }
 
 struct Live {
@@ -192,6 +201,7 @@ fn state_name(h: &Handoff) -> &'static str {
 
 /// Forgets a handoff's link and keeps its final state for `bx wait --id`.
 fn retire(app: &App, h: &Handoff) {
+    h.active.store(false, Ordering::SeqCst);
     app.tokens.lock().unwrap().remove(&h.token);
     let state = match state_name(h) {
         "pending" => "cancelled", // its browser closed
@@ -229,7 +239,7 @@ async fn reaper(app: App) {
             let Some(live) = guard.as_mut() else { continue };
             if let Some(h) = &mut live.handoff {
                 if h.state == HandoffState::Pending && h.created.elapsed() > handoff_ttl() {
-                    h.state = HandoffState::Expired;
+                    h.end(HandoffState::Expired);
                     app.tokens.lock().unwrap().remove(&h.token);
                     live.browser.stop_vnc();
                 }
@@ -514,12 +524,13 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             let t = hex(24);
             app.tokens.lock().unwrap().insert(t.clone(), r.profile.clone());
             let id = hex(4); // the agent's handle; independent of the secret link token
+            let active = Arc::new(AtomicBool::new(true));
             if let Some((family, last)) = start {
                 let known = pages.iter().filter_map(|p| p["targetId"].as_str().map(String::from)).collect();
                 let front = Front { family, last, known };
-                tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), front, live.browser.cdp.clone()));
+                tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), front, live.browser.cdp.clone(), active.clone()));
             }
-            live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending });
+            live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending, active });
         }
         let h = live.handoff.as_ref().expect("set above");
         Ok(json!({ "profile": r.profile, "id": h.id, "url": format!("{base}/live/{}", h.token), "expires_min": handoff_ttl().as_secs() / 60 }))
@@ -588,11 +599,13 @@ impl Front {
 /// events at once (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL),
 /// one checks every 0.15 s that one of his tabs is in front (visible and holding the keyboard) and
 /// cancels the handoff when his last tab is closed.
-async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Arc<crate::cdp::Cdp>) {
+async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Arc<crate::cdp::Cdp>, active: Arc<AtomicBool>) {
+    let deadline = Instant::now() + handoff_ttl();
+    let on = |a: &AtomicBool| a.load(Ordering::SeqCst) && Instant::now() < deadline;
     let front = Arc::new(StdMutex::new(front));
     let mut events = cdp.events();
     let _ = cdp.call("Target.setDiscoverTargets", json!({ "discover": true }), None).await;
-    let (f, c) = (front.clone(), cdp.clone());
+    let (f, c, a) = (front.clone(), cdp.clone(), active.clone());
     let on_events = async move {
         loop {
             let v = match events.recv().await {
@@ -619,15 +632,20 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                 }
                 f.back()
             };
-            let _ = c.call("Target.activateTarget", json!({ "targetId": back }), None).await;
+            if on(&a) {
+                let _ = c.call("Target.activateTarget", json!({ "targetId": back }), None).await;
+            }
         }
     };
-    let (f, c) = (front, cdp);
+    let (f, c, a) = (front, cdp, active.clone());
     let sweep = async move {
         // No CDP event says "another tab was selected", so this poll is the bound for that case.
         let mut tick = tokio::time::interval(Duration::from_millis(150));
         loop {
             tick.tick().await;
+            // Pruned below only if they were his before this snapshot: one the event loop adopts
+            // meanwhile isn't in `pages` yet and must stay.
+            let before = f.lock().unwrap().family.clone();
             let Ok(pages) = c.pages().await else { return };
             let (family, mut intruder) = {
                 let mut f = f.lock().unwrap();
@@ -645,7 +663,7 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                         }
                     }
                 }
-                f.family.retain(|t| pages.iter().any(|p| p["targetId"] == t.as_str()));
+                f.family.retain(|t| !before.contains(t) || pages.iter().any(|p| p["targetId"] == t.as_str()));
                 (f.family.clone(), intruder)
             };
             if family.is_empty() {
@@ -660,19 +678,15 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                     None => intruder = true,
                 }
             }
-            if intruder {
+            if intruder && on(&a) {
                 let back = f.lock().unwrap().back();
                 let _ = c.call("Target.activateTarget", json!({ "targetId": back }), None).await;
             }
         }
     };
     let still_pending = async {
-        loop {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            let Some(s) = existing(&app, &profile) else { return };
-            if !s.lock().await.as_ref().and_then(|l| l.handoff.as_ref()).is_some_and(|h| h.id == id && state_name(h) == "pending") {
-                return;
-            }
+        while on(&active) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
     };
     tokio::select! {
@@ -684,7 +698,7 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                 let mut g = s.lock().await;
                 if let Some(live) = g.as_mut() {
                     if let Some(h) = live.handoff.as_mut().filter(|h| h.id == id && state_name(h) == "pending") {
-                        h.state = HandoffState::Cancelled;
+                        h.end(HandoffState::Cancelled);
                         app.tokens.lock().unwrap().remove(&h.token);
                         live.browser.stop_vnc();
                     }
@@ -717,7 +731,7 @@ async fn cancel(app: &App, r: &Req) -> Result<Value> {
     let Some(h) = live.handoff.as_mut().filter(|h| state_name(h) == "pending" && h.id == id) else {
         return Ok(none);
     };
-    h.state = HandoffState::Cancelled;
+    h.end(HandoffState::Cancelled);
     app.tokens.lock().unwrap().remove(&h.token);
     live.browser.stop_vnc();
     Ok(json!({ "profile": r.profile, "handoff": "cancelled" }))
@@ -826,7 +840,7 @@ async fn live_done(State(app): State<App>, headers: HeaderMap, Path(token): Path
     let Some(live) = g.as_mut() else { return StatusCode::NOT_FOUND.into_response() };
     match live.handoff.as_mut() {
         Some(h) if h.token == token && h.state == HandoffState::Pending => {
-            h.state = HandoffState::Done;
+            h.end(HandoffState::Done);
             app.tokens.lock().unwrap().remove(&token);
         }
         _ => return StatusCode::NOT_FOUND.into_response(),
