@@ -32,15 +32,15 @@ tailscale serve --bg --https=8446 http://127.0.0.1:7651   # live view, tailnet o
 ln -sfn ~/agent-browser/skill/browser ~/.agents/skills/browser
 ln -sfn ~/agent-browser/skill/browser ~/.claude/skills/browser
 ln -sf ~/agent-browser/ops/update-chrome.{service,timer} ~/.config/systemd/user/
-systemctl --user enable --now update-chrome.timer  # weekly; new Chrome is benched before real profiles see it
+systemctl --user enable --now update-chrome.timer  # weekly; benches the new Chrome, then swaps the symlink (no restart)
 ```
-Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked at `~/.local/opt/google-chrome` (or `BX_CHROME`).
+Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked in `~/.local/opt/chrome-versions/<ver>`, with `~/.local/opt/google-chrome` a symlink to the current one (or `BX_CHROME`). Browsers pick up a new Chrome when they next launch.
 
 Settings (env on the service): `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_HANDOFF_MIN` (30), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_LIVE_URL`, `BX_LIVE_USER`, `BX_CHROME`.
 
 Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), Chrome logs in `…/browserd/logs`, bench rows in `…/browserd/bench.jsonl`, secrets in `~/.config/browserd/secrets` (0600).
 
 ## Known limits
-- Chrome's CDP port, the X displays and 127.0.0.1:7651 are reachable by other local users on this host. Fine while only trusted users have shells here. Over the tailnet, live views refuse any login but the machine owner's.
+- Chrome's CDP port, the X displays and 127.0.0.1:7651 are reachable by other local users on this host. Fine while only trusted users have shells here. x11vnc listens only on a unix socket during a handoff. Over the tailnet, a live view needs Tailscale's login header matching the machine owner (`BX_LIVE_USER`); proxied requests without it (tagged devices, the node itself) are refused.
 - No GPU: WebGL is SwiftShader (software). The iGPU works via `/dev/dri` (bench/RESULTS.md) if a site needs real WebGL.
 - One window, no window manager: OAuth popups open as separate windows; add a bench case when one breaks.

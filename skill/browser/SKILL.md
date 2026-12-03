@@ -11,7 +11,7 @@ description: Open and use web pages in a real, signed-in Google Chrome on riz-se
 
 ```bash
 bx session                                        # once per task: prints e.g. web-1a2b3c4d
-bx ab -s web-1a2b3c4d -- tab new https://example.com   # your own tab
+bx ab -s web-1a2b3c4d -- open https://example.com # first command: opens your own tab
 bx ab -s web-1a2b3c4d -- snapshot -i              # refs like @e3
 bx ab -s web-1a2b3c4d -- click @e3
 bx ab -s web-1a2b3c4d -- fill @e5 "text"
@@ -25,16 +25,16 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 - Everything after `--` is agent-browser; `agent-browser skills get core` documents it. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
 - Profile `default` is Nand's identity, shared by all agents, and keeps his sign-ins. Use `bx ab -p <name> …` only for a second account on the same site.
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
-- `tab_gone` or a connection error: run `bx ab -s <name> -- tab new <url>` again.
+- `tab_gone` (e.g. after a browser restart): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` alone keeps failing.
 
 ## Human checks, logins, 2FA, passkeys
 
 `bx check` reports `challenge` by matching text, so confirm with a snapshot. When a check, login, 2FA or passkey prompt needs Nand:
 
-1. `bx handoff --url "<your tab's URL from: bx ab -s <name> -- get url>" --reason "<what Nand should do>"` prints a live-view link (tailnet only, expires in 30 min). It brings your tab to the front.
+1. `bx handoff --url "<your tab's URL from: bx ab -s <name> -- get url>" --reason "<what Nand should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It brings your tab to the front.
 2. Show Nand the link immediately, in a message that stays visible: in T3 call `send_to_user`; otherwise end your reply with it. As a subagent, return it to your parent.
-3. `bx wait` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: hand off again).
-4. If another agent's handoff is open on the profile, `bx handoff` says so: `bx wait`, then retry.
+3. `bx wait --id <id>` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: hand off again).
+4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. To withdraw yours: `bx handoff --cancel --id <id>`.
 
 The profile keeps the session afterwards, so this should be rare. Don't try to solve CAPTCHAs or bot checks yourself; hand them off.
 

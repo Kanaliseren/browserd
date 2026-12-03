@@ -26,7 +26,7 @@ enum Cmd {
     /// Print a fresh session name for `bx ab -s`. Get one per agent task and reuse it.
     Session,
     /// Run agent-browser on the profile's browser (started if needed) in the session's own tab.
-    /// Example: `bx ab -s web-1a2b3c -- tab new https://example.com`.
+    /// Example: `bx ab -s web-1a2b3c -- open https://example.com`.
     Ab {
         #[command(flatten)]
         p: P,
@@ -53,14 +53,20 @@ enum Cmd {
         /// Your tab's URL (`bx ab -s <session> -- get url`); brought to the front for Nand.
         #[arg(long)]
         url: Option<String>,
-        /// Cancel the open handoff instead.
+        /// Cancel the open handoff (yours: pass --id) instead.
         #[arg(long)]
         cancel: bool,
+        /// With --cancel: the handoff id `bx handoff` printed.
+        #[arg(long)]
+        id: Option<String>,
     },
-    /// Wait for the handoff to end: done, expired, cancelled or none. Repeat while "pending".
+    /// Wait for your handoff to end: done, expired, cancelled or none. Repeat while "pending".
     Wait {
         #[command(flatten)]
         p: P,
+        /// The id `bx handoff` printed.
+        #[arg(long)]
+        id: Option<String>,
         #[arg(long, default_value_t = 100)]
         timeout: u64,
     },
@@ -128,7 +134,8 @@ async fn run() -> Result<()> {
             use std::os::unix::process::CommandExt;
             let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
             let err = std::process::Command::new("agent-browser")
-                .args(["--cdp", &v["port"].to_string(), "--session", &session, "--pin-tab"])
+                // Idle sessions detach after 10 min, so an abandoned agent doesn't keep Chrome "active".
+                .args(["--cdp", &v["port"].to_string(), "--session", &session, "--pin-tab", "--idle-timeout", "10m"])
                 .args(&args)
                 .exec();
             bail!("agent-browser did not run: {err}");
@@ -140,10 +147,10 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::Check(p) => call("POST", "/check", json!({ "profile": p.profile })).await?,
-        Cmd::Handoff { p, reason, url, cancel } => {
-            call("POST", "/handoff", json!({ "profile": p.profile, "reason": reason, "url": url, "cancel": cancel })).await?
+        Cmd::Handoff { p, reason, url, cancel, id } => {
+            call("POST", "/handoff", json!({ "profile": p.profile, "reason": reason, "url": url, "cancel": cancel, "id": id })).await?
         }
-        Cmd::Wait { p, timeout } => call("POST", "/wait", json!({ "profile": p.profile, "timeout": timeout })).await?,
+        Cmd::Wait { p, id, timeout } => call("POST", "/wait", json!({ "profile": p.profile, "id": id, "timeout": timeout })).await?,
         Cmd::Stop(p) => call("POST", "/stop", json!({ "profile": p.profile })).await?,
         Cmd::List => call("GET", "/list", json!({})).await?,
         Cmd::Bench { names, runs, fresh } => {

@@ -30,17 +30,20 @@ fn load(name: &str) -> Result<BTreeMap<String, String>> {
 /// Stores `field` of `name` from a file (the file's content, trailing newline trimmed).
 pub fn set(name: &str, field: &str, file: &str) -> Result<()> {
     let value = std::fs::read_to_string(file).with_context(|| format!("cannot read {file}"))?;
-    let mut map = load(name)?;
-    map.insert(field.into(), value.trim_end_matches(['\r', '\n']).into());
     std::fs::create_dir_all(dir())?;
     set_mode(&dir(), 0o700);
-    // Written 0600 to a temp file, then renamed: never a half-written or world-readable file.
     let p = path(name)?;
-    let tmp = p.with_extension("tmp");
+    // Read-modify-write under a per-secret lock, so concurrent sets never drop a field.
+    let lock = std::fs::File::create(p.with_extension("lock"))?;
+    lock.lock()?;
+    let mut map = load(name)?;
+    map.insert(field.into(), value.trim_end_matches(['\r', '\n']).into());
+    // Written 0600 to a unique temp file, then renamed: never half-written or world-readable.
+    let tmp = p.with_extension(format!("tmp{}", std::process::id()));
     {
         use std::io::Write;
         use std::os::unix::fs::OpenOptionsExt;
-        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         f.write_all(toml::to_string(&map)?.as_bytes())?;
         f.sync_all()?;
     }

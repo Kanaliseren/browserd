@@ -36,6 +36,8 @@ enum HandoffState {
 }
 
 struct Handoff {
+    /// Short id the agent waits on (`bx wait --id`); the token is only for Nand's link.
+    id: String,
     token: String,
     reason: String,
     target: Option<String>,
@@ -57,6 +59,8 @@ struct App {
     slots: Arc<StdMutex<HashMap<String, Slot>>>,
     /// Live-view token -> profile, so a live request never waits on other profiles' slots.
     tokens: Arc<StdMutex<HashMap<String, String>>>,
+    /// Final state of handoffs that were replaced or whose browser closed, by id.
+    ended: Arc<StdMutex<HashMap<String, &'static str>>>,
     run_dir: PathBuf,
     closing: Arc<AtomicBool>,
 }
@@ -85,7 +89,7 @@ pub async fn serve() -> Result<()> {
     let lock = std::fs::File::create(run_dir.join("bx.lock"))?;
     lock.try_lock().map_err(|_| anyhow!("bx serve is already running"))?;
 
-    let app = App { slots: Arc::default(), tokens: Arc::default(), run_dir: run_dir.clone(), closing: Arc::default() };
+    let app = App { slots: Arc::default(), tokens: Arc::default(), ended: Arc::default(), run_dir: run_dir.clone(), closing: Arc::default() };
     let control = Router::new()
         .route("/start", post(start))
         .route("/stop", post(stop))
@@ -163,6 +167,30 @@ async fn live_user() -> Option<String> {
     v["User"][id.to_string()]["LoginName"].as_str().map(String::from)
 }
 
+fn state_name(h: &Handoff) -> &'static str {
+    match h.state {
+        HandoffState::Pending if h.created.elapsed() > handoff_ttl() => "expired",
+        HandoffState::Pending => "pending",
+        HandoffState::Done => "done",
+        HandoffState::Expired => "expired",
+        HandoffState::Cancelled => "cancelled",
+    }
+}
+
+/// Forgets a handoff's link and keeps its final state for `bx wait --id`.
+fn retire(app: &App, h: &Handoff) {
+    app.tokens.lock().unwrap().remove(&h.token);
+    let state = match state_name(h) {
+        "pending" => "cancelled", // its browser closed
+        s => s,
+    };
+    let mut ended = app.ended.lock().unwrap();
+    if ended.len() > 500 {
+        ended.clear();
+    }
+    ended.insert(h.id.clone(), state);
+}
+
 fn slot(app: &App, profile: &str) -> Slot {
     app.slots.lock().unwrap().entry(profile.to_string()).or_default().clone()
 }
@@ -183,6 +211,7 @@ async fn reaper(app: App) {
             if let Some(h) = &mut live.handoff {
                 if h.state == HandoffState::Pending && h.created.elapsed() > handoff_ttl() {
                     h.state = HandoffState::Expired;
+                    app.tokens.lock().unwrap().remove(&h.token);
                     live.browser.stop_vnc();
                 }
             }
@@ -199,6 +228,7 @@ async fn reaper(app: App) {
             if dead || (!pending && live.touched.elapsed() > idle) {
                 if let Some(live) = guard.take() {
                     eprintln!("bx: closing {name} ({})", if dead { "exited" } else { "idle" });
+                    live.handoff.iter().for_each(|h| retire(&app, h));
                     live.browser.close().await;
                 }
             }
@@ -216,6 +246,8 @@ struct Req {
     url: Option<String>,
     #[serde(default)]
     cancel: bool,
+    #[serde(default)]
+    id: Option<String>,
     #[serde(default)]
     timeout: u64,
 }
@@ -249,11 +281,16 @@ async fn with_live<T>(app: &App, profile: &str, f: impl AsyncFnOnce(&mut Live) -
     if let Some(live) = guard.as_mut() {
         if !live.browser.alive() {
             if let Some(dead) = guard.take() {
+                dead.handoff.iter().for_each(|h| retire(app, h));
                 dead.browser.close().await;
             }
         }
     }
     if guard.is_none() {
+        // Checked again under the slot lock: shutdown may have snapshotted the slots meanwhile.
+        if app.closing.load(Ordering::SeqCst) {
+            bail!("service is shutting down; retry in a few seconds");
+        }
         let max = env_num("BX_MAX", 4) as usize;
         let running: Vec<String> = all_slots(app)
             .into_iter()
@@ -288,11 +325,15 @@ async fn start(State(app): State<App>, Json(r): Json<Req>) -> Response {
 }
 
 async fn stop(State(app): State<App>, Json(r): Json<Req>) -> Response {
+    if let Err(e) = valid(&r.profile) {
+        return reply(Err(e));
+    }
     let s = slot(&app, &r.profile);
     let mut guard = s.lock().await;
     // Closed while the slot stays locked, so a start for this profile waits for Chrome to exit.
     let stopped = match guard.take() {
         Some(live) => {
+            live.handoff.iter().for_each(|h| retire(&app, h));
             live.browser.close().await;
             json!(r.profile)
         }
@@ -317,17 +358,24 @@ async fn list(State(app): State<App>) -> Response {
 
 /// Every tab of the profile with what it shows (ok, challenge, blocked). Queried outside the slot lock.
 async fn tabs(app: &App, profile: &str) -> Result<Value> {
+    valid(profile)?;
     let cdp = {
         let s = slot(app, profile);
         let mut g = s.lock().await;
-        let live = g.as_mut().context("not running; `bx start` first")?;
+        let live = g.as_mut().filter(|l| l.browser.alive_now()).context("not running; `bx start` first")?;
         live.touched = Instant::now();
         live.browser.cdp.clone()
     };
     let mut out = vec![];
     for p in cdp.pages().await? {
         let id = p["targetId"].as_str().unwrap_or_default();
-        let state = cdp.eval(id, DETECT).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or("unknown".into());
+        // A tab stuck on an alert or a hung renderer must not stall `bx check` / `bx wait`.
+        let state = tokio::time::timeout(Duration::from_secs(3), cdp.eval(id, DETECT))
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .and_then(|v| v.as_str().map(String::from))
+            .unwrap_or("unknown".into());
         out.push(json!({ "url": p["url"], "title": p["title"], "state": state }));
     }
     Ok(json!(out))
@@ -341,38 +389,46 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     let run_dir = app.run_dir.clone();
     let res = with_live(&app, &r.profile, async |live| {
         if r.cancel {
-            if let Some(h) = live.handoff.as_mut().filter(|h| h.state == HandoffState::Pending) {
+            if let Some(h) = live.handoff.as_mut().filter(|h| h.state == HandoffState::Pending && r.id.as_ref().is_none_or(|id| *id == h.id)) {
                 h.state = HandoffState::Cancelled;
+                app.tokens.lock().unwrap().remove(&h.token);
                 live.browser.stop_vnc();
             }
             return Ok(json!({ "profile": r.profile, "handoff": "cancelled" }));
         }
-        // The agent's tab goes to the front, so Nand sees the right page.
         let target = match &r.url {
             Some(url) => {
                 let pages = live.browser.cdp.pages().await?;
                 let hit = pages.iter().find(|p| p["url"] == url.as_str()).or_else(|| pages.iter().find(|p| p["url"].as_str().is_some_and(|u| u.contains(url.as_str()))));
-                let id = hit.and_then(|p| p["targetId"].as_str()).with_context(|| format!("no tab with URL {url} (see `bx check`)"))?.to_string();
-                live.browser.cdp.call("Target.activateTarget", json!({ "targetId": id }), None).await?;
-                Some(id)
+                Some(hit.and_then(|p| p["targetId"].as_str()).with_context(|| format!("no tab with URL {url} (see `bx check`)"))?.to_string())
             }
             None => None,
         };
-        if let Some(h) = live.handoff.as_mut().filter(|h| h.state == HandoffState::Pending) {
-            if h.target.is_some() && target.is_some() && h.target != target {
-                bail!("Nand is already handling another tab on this profile ({}); run `bx wait`, then hand off again", h.reason);
+        // One handoff per profile (one screen). A repeat call for the same tab gets the same link;
+        // anything else is refused before Nand's view changes.
+        if let Some(h) = live.handoff.as_mut().filter(|h| state_name(h) == "pending") {
+            if h.target.is_none() || h.target != target {
+                bail!("Nand is already handling another handoff on this profile ({}); `bx wait --id <yours>` or retry in a minute", h.reason);
             }
             if !r.reason.is_empty() {
                 h.reason = r.reason.clone();
             }
         } else {
+            if let Some(old) = &live.handoff {
+                retire(&app, old);
+            }
             let t = token();
             app.tokens.lock().unwrap().insert(t.clone(), r.profile.clone());
-            live.handoff = Some(Handoff { token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending });
+            let id = t[..8].to_string();
+            live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target: target.clone(), created: Instant::now(), state: HandoffState::Pending });
+        }
+        // The agent's tab goes to the front, so Nand sees the right page.
+        if let Some(id) = &target {
+            live.browser.cdp.call("Target.activateTarget", json!({ "targetId": id }), None).await?;
         }
         live.browser.vnc_socket(&run_dir).await?;
         let h = live.handoff.as_ref().expect("set above");
-        Ok(json!({ "profile": r.profile, "url": format!("{}/live/{}", live_base().await, h.token), "expires_min": handoff_ttl().as_secs() / 60 }))
+        Ok(json!({ "profile": r.profile, "id": h.id, "url": format!("{}/live/{}", live_base().await, h.token), "expires_min": handoff_ttl().as_secs() / 60 }))
     })
     .await;
     reply(res)
@@ -381,21 +437,21 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
 /// Waits up to `timeout` s (default 100, so it fits an agent's tool-call limit) for the handoff
 /// to end: done, expired, cancelled, or none (no handoff, e.g. after a service restart).
 async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
+    if let Err(e) = valid(&r.profile) {
+        return reply(Err(e));
+    }
     let until = Instant::now() + Duration::from_secs(if r.timeout == 0 { 100 } else { r.timeout.min(540) });
     loop {
         let state = {
             let s = slot(&app, &r.profile);
             let mut g = s.lock().await;
-            let Some(live) = g.as_mut() else { return reply(Err(anyhow!("not running; the handoff is gone, hand off again"))) };
-            live.touched = Instant::now();
-            match live.handoff.as_ref().map(|h| h.state) {
-                None => "none",
-                Some(HandoffState::Pending) if live.handoff.as_ref().is_some_and(|h| h.created.elapsed() > handoff_ttl()) => "expired",
-                Some(HandoffState::Pending) => "pending",
-                Some(HandoffState::Done) => "done",
-                Some(HandoffState::Expired) => "expired",
-                Some(HandoffState::Cancelled) => "cancelled",
-            }
+            let current = g.as_mut().and_then(|live| {
+                live.touched = Instant::now();
+                live.handoff.as_ref().filter(|h| r.id.as_ref().is_none_or(|id| *id == h.id)).map(state_name)
+            });
+            current
+                .or_else(|| r.id.as_ref().and_then(|id| app.ended.lock().unwrap().get(id).copied()))
+                .unwrap_or("none")
         };
         if state != "pending" || Instant::now() >= until {
             let t = tabs(&app, &r.profile).await.unwrap_or(json!([]));
@@ -421,12 +477,14 @@ async fn by_token(app: &App, token: &str) -> Option<Slot> {
     if ok { Some(s) } else { None }
 }
 
-/// Another tailnet user (Tailscale Serve sets this header for them) may not open live views.
-/// Requests from this machine itself carry no header; local users are trusted (README).
+/// Live views through Tailscale Serve need the machine owner's login (Serve sets the header for
+/// tailnet users; tagged devices and Funnel get none, so they are refused). Direct requests to
+/// 127.0.0.1 (no forwarding header) come from this machine, whose users are trusted (README).
 async fn allowed(headers: &HeaderMap) -> bool {
+    let proxied = headers.contains_key("x-forwarded-for") || headers.contains_key("tailscale-user-login");
     match headers.get("tailscale-user-login").and_then(|v| v.to_str().ok()) {
-        None => true,
         Some(who) => live_user().await.is_some_and(|u| u == who),
+        None => !proxied,
     }
 }
 
@@ -443,7 +501,7 @@ async fn live_page(State(app): State<App>, headers: HeaderMap, Path(token): Path
     };
     let (profile, reason) = {
         let g = s.lock().await;
-        let live = g.as_ref().expect("checked");
+        let Some(live) = g.as_ref() else { return StatusCode::NOT_FOUND.into_response() };
         (live.browser.profile.clone(), live.handoff.as_ref().map(|h| h.reason.clone()).unwrap_or_default())
     };
     let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
@@ -459,7 +517,10 @@ async fn live_done(State(app): State<App>, headers: HeaderMap, Path(token): Path
     let mut g = s.lock().await;
     let Some(live) = g.as_mut() else { return StatusCode::NOT_FOUND.into_response() };
     match live.handoff.as_mut() {
-        Some(h) if h.token == token && h.state == HandoffState::Pending => h.state = HandoffState::Done,
+        Some(h) if h.token == token && h.state == HandoffState::Pending => {
+            h.state = HandoffState::Done;
+            app.tokens.lock().unwrap().remove(&token);
+        }
         _ => return StatusCode::NOT_FOUND.into_response(),
     }
     live.browser.stop_vnc();
@@ -472,19 +533,23 @@ async fn live_ws(State(app): State<App>, headers: HeaderMap, Path(token): Path<S
         return denied("Not allowed.");
     }
     let Some(s) = by_token(&app, &token).await else { return StatusCode::NOT_FOUND.into_response() };
-    let sock = {
+    // Validated and connected under the slot lock, so a link can never reach a later handoff's screen.
+    let vnc = {
         let mut g = s.lock().await;
         let Some(live) = g.as_mut() else { return StatusCode::NOT_FOUND.into_response() };
-        match live.browser.vnc_socket(&app.run_dir).await {
+        if !live.handoff.as_ref().is_some_and(|h| h.token == token && state_name(h) == "pending") {
+            return StatusCode::NOT_FOUND.into_response();
+        }
+        let sock = match live.browser.vnc_socket(&app.run_dir).await {
             Ok(p) => p,
             Err(e) => return reply(Err(e)),
+        };
+        match tokio::net::UnixStream::connect(&sock).await {
+            Ok(v) => v,
+            Err(e) => return reply(Err(e.into())),
         }
     };
-    ws.protocols(["binary"]).on_upgrade(move |socket| async move {
-        if let Ok(vnc) = tokio::net::UnixStream::connect(&sock).await {
-            pump(socket, vnc).await; // ends when x11vnc is stopped (Done, expiry, cancel)
-        }
-    })
+    ws.protocols(["binary"]).on_upgrade(move |socket| pump(socket, vnc)) // ends when x11vnc stops
 }
 
 /// websockify: WebSocket binary frames <-> the VNC byte stream.

@@ -1,24 +1,34 @@
 #!/usr/bin/env bash
-# Updates the Google Chrome that bx uses (~/.local/opt/google-chrome; no sudo, no auto-update).
-# The new build is benched on throwaway profiles first (BX_CHROME); real profiles only ever see
-# it after the bench passes.
+# Updates the Google Chrome that bx uses, without sudo and without restarting anything.
+# Builds live in ~/.local/opt/chrome-versions/<version>; ~/.local/opt/google-chrome is a symlink
+# to the current one. A new build is benched on throwaway profiles (BX_CHROME) before the symlink
+# moves; browsers already running keep their build (its dir is kept), new launches get the new one.
 set -euo pipefail
 OPT=~/.local/opt
+VERS=$OPT/chrome-versions
+mkdir -p "$VERS"
+# One-time migration from a plain directory to the symlink layout.
+if [ -d "$OPT/google-chrome" ] && [ ! -L "$OPT/google-chrome" ]; then
+  v=$("$OPT/google-chrome/opt/google/chrome/chrome" --version | tr -cd '0-9.')
+  mv "$OPT/google-chrome" "$VERS/$v"
+  ln -sfn "$VERS/$v" "$OPT/google-chrome"
+fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 curl -fsSLo "$tmp/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
 dpkg-deb -x "$tmp/chrome.deb" "$tmp/x"
-new=$("$tmp/x/opt/google/chrome/chrome" --version)
-old=$("$OPT/google-chrome/opt/google/chrome/chrome" --version 2>/dev/null || echo none)
-echo "installed: $old; latest: $new"
-[ "$new" = "$old" ] && exit 0
-if ! BX_CHROME="$tmp/x/opt/google/chrome/chrome" bx bench --fresh --runs 2; then
-  echo "bench failed on $new; kept $old" >&2
+new=$("$tmp/x/opt/google/chrome/chrome" --version | tr -cd '0-9.')
+cur=$(basename "$(readlink -f "$OPT/google-chrome")")
+echo "current: $cur; latest: $new"
+[ "$new" = "$cur" ] && exit 0
+rm -rf "${VERS:?}/$new"
+mv "$tmp/x" "$VERS/$new"
+if ! BX_CHROME="$VERS/$new/opt/google/chrome/chrome" bx bench --fresh --runs 2; then
+  echo "bench failed on $new; kept $cur" >&2
+  rm -rf "${VERS:?}/$new"
   exit 1
 fi
-rm -rf "$OPT/google-chrome.prev"
-mv "$OPT/google-chrome" "$OPT/google-chrome.prev"
-mv "$tmp/x" "$OPT/google-chrome"
-systemctl --user restart browserd   # running Chromes load files from the old dir until now
-rm -rf "$OPT/google-chrome.prev"
-echo "updated to $new"
+ln -sfn "$VERS/$new" "$OPT/google-chrome.tmp" && mv -T "$OPT/google-chrome.tmp" "$OPT/google-chrome"
+# Keep the current and previous build (running browsers may still use the previous one).
+for d in "$VERS"/*; do case "$(basename "$d")" in "$new"|"$cur") ;; *) rm -rf "$d" ;; esac; done
+echo "updated to $new (new browser launches use it; running ones keep $cur until they close)"

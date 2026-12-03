@@ -75,17 +75,36 @@ impl Browser {
         }
     }
 
+    /// Like `alive`, without reaping: whether Chrome's pid still exists.
+    pub fn alive_now(&self) -> bool {
+        self.chrome.id().is_some_and(|pid| unsafe { libc::kill(pid as i32, 0) } == 0)
+    }
+
     pub fn alive(&mut self) -> bool {
         matches!(self.chrome.try_wait(), Ok(None)) && matches!(self.xvfb.try_wait(), Ok(None))
     }
 
-    /// Tabs left by earlier sessions would reload under Nand's cookies and pile up; keep one blank tab.
+    /// Tabs left by earlier sessions would reload under Nand's cookies and pile up: once session
+    /// restore settles, keep only one blank tab.
     async fn close_restored_tabs(&self) {
-        let Ok(pages) = self.cdp.pages().await else { return };
-        if pages.len() <= 1 {
+        let blank = |p: &serde_json::Value| matches!(p["url"].as_str(), Some("about:blank" | "chrome://newtab/" | "chrome://new-tab-page/"));
+        let mut pages = vec![];
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let now = self.cdp.pages().await.unwrap_or_default();
+            let settled = now.len() == pages.len();
+            pages = now;
+            if settled {
+                break;
+            }
+        }
+        if pages.len() == 1 && blank(&pages[0]) {
             return;
         }
-        let _ = self.cdp.call("Target.createTarget", json!({ "url": "about:blank" }), None).await;
+        let created = self.cdp.call("Target.createTarget", json!({ "url": "about:blank" }), None).await;
+        if created.is_err() {
+            return; // never close the last tab: Chrome would exit
+        }
         for p in pages {
             let _ = self.cdp.call("Target.closeTarget", json!({ "targetId": p["targetId"] }), None).await;
         }
@@ -103,8 +122,10 @@ impl Browser {
         let child = Command::new("x11vnc")
             .args(["-display", &format!(":{}", self.display), "-unixsock"])
             .arg(&sock)
-            // No TCP port: the only way in is the socket in our 0700 run dir.
-            .args(["-rfbport", "0", "-forever", "-shared", "-nopw", "-quiet", "-noxdamage", "-nossl"])
+            // No TCP port (IPv4: -rfbport 0, IPv6: -rfbportv6 -1): the only way in is the socket in
+            // our 0700 run dir. Otherwise x11vnc 0.9.17 listens on [::]:5900 with no password
+            // (-no6 and -noipv6 don't stop it).
+            .args(["-rfbport", "0", "-rfbportv6", "-1", "-forever", "-shared", "-nopw", "-quiet", "-noxdamage", "-nossl"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true)
@@ -174,7 +195,10 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
     let port = profile_port(dir)?;
     let logs = data_dir().join("logs");
     std::fs::create_dir_all(&logs)?;
-    let log = std::fs::File::create(logs.join(format!("{profile}.log")))?;
+    let log_path = logs.join(format!("{profile}.log"));
+    // Appended, so the previous run's crash reason survives a relaunch.
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)?;
+    let start = log.metadata()?.len();
     let mut chrome = Command::new(chrome_path())
         .args([
             format!("--user-data-dir={}", dir.display()),
@@ -207,21 +231,23 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
         .spawn()
         .context("Chrome did not start (set BX_CHROME to its path)")?;
 
-    // Chrome answers /json/version with the browser's WebSocket once DevTools listens.
+    // The child announces its own DevTools address; reading it (not probing the port) means we
+    // never attach to some other process that grabbed the port first.
     let mut ws = None;
     for _ in 0..300 {
         if let Ok(Some(status)) = chrome.try_wait() {
-            bail!("Chrome exited ({status}) before DevTools came up; see {}", logs.join(format!("{profile}.log")).display());
+            bail!("Chrome exited ({status}) before DevTools came up; see {}", log_path.display());
         }
-        if let Ok(url) = devtools_ws(port).await {
-            ws = Some(url);
+        let new = std::fs::read(&log_path).ok().map(|b| String::from_utf8_lossy(&b[(start as usize).min(b.len())..]).into_owned()).unwrap_or_default();
+        if let Some(url) = new.lines().find_map(|l| l.strip_prefix("DevTools listening on ")) {
+            ws = Some(url.trim().to_string());
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let Some(ws_url) = ws else {
         terminate(&mut chrome).await;
-        bail!("Chrome's DevTools did not come up in 30 s");
+        bail!("Chrome's DevTools did not come up in 30 s (port {port} taken?); see {}", log_path.display());
     };
     let cdp = match Cdp::connect(&ws_url).await {
         Ok(c) => c,
@@ -231,32 +257,6 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
         }
     };
     Ok((chrome, port, ws_url, cdp))
-}
-
-async fn devtools_ws(port: u16) -> Result<String> {
-    tokio::time::timeout(Duration::from_secs(2), devtools_ws_once(port)).await?
-}
-
-async fn devtools_ws_once(port: u16) -> Result<String> {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
-    s.write_all(format!("GET /json/version HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes()).await?;
-    // DevTools keeps the connection open, so read exactly Content-Length bytes of body.
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        let n = s.read(&mut buf).await?;
-        anyhow::ensure!(n > 0, "closed");
-        raw.extend_from_slice(&buf[..n]);
-        let text = String::from_utf8_lossy(&raw);
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
-            if body.len() >= len {
-                let v: serde_json::Value = serde_json::from_str(&body[..len])?;
-                return Ok(v["webSocketDebuggerUrl"].as_str().context("no webSocketDebuggerUrl")?.to_string());
-            }
-        }
-    }
 }
 
 /// The profile keeps its CDP port across launches, so an agent's `bx port` stays valid after a
