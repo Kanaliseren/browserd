@@ -12,3 +12,6 @@ This loop continues until both reviewers find no real issues. Judge the whole sy
 - Minimalism: flag anything over-built.
 
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
+
+## Results
+Sol 7.5, Opus 8.5. Both found that a tab another agent opens covers Nand's handoff (fixed: keep_front re-activates the handoff tab when a page without the handoff tab as opener appears). Sol also: same-URL tabs (fixed: `bx handoff -s <session>` resolves the session's own target), TOTP seed in parse errors, full URLs in check/wait, wait timeout under a held lock, fix-loop restart order (all fixed). Opus nit: retry `bx wait` on `service not running` (skill). Separately fixed: tagged Tailscale node → live view refused Nand (BX_LIVE_USER).
