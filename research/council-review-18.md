@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Opus 9: the sweep re-adopted the agent's new-tab link on its first tick (known at start, opener in the family), so closing the agent's tab didn't cancel the handoff and put Nand on the Terms tab. Fixed: the sweep adopts only tabs created since the handoff began. Harness: "closing it cancels, though its new-tab link is still open" (fails on 7977015); 18/18.

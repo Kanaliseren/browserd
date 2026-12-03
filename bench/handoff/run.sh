@@ -56,7 +56,8 @@ must $BX ab -p $P -s web-a0000006 -- open https://example.com/captcha
 must $BX ab -p $P -s web-a0000006 -- eval "document.body.innerHTML = '<a id=terms href=https://example.org/terms target=_blank>terms</a>'"
 must $BX ab -p $P -s web-a0000006 -- click '#terms'; agent_tab https://example.net/other; sleep 1
 ID=$($BX handoff -p $P -s web-a0000006 | jq -r .id); note_vnc; expect "handoff lands on the agent's page, not its new-tab link" 1 example.com/captcha
-$BX handoff -p $P --cancel --id "$ID" >/dev/null
+must $BX ab -p $P -s web-a0000006 -- tab close; sleep 1.5
+st=$($BX wait -p $P --id "$ID" --timeout 2 | jq -r .handoff); [ "$st" = cancelled ] && echo "ok    closing it cancels, though its new-tab link is still open" || { echo "FAIL  handoff after closing the agent's tab (its new-tab link open): $st"; fails=$((fails+1)); $BX handoff -p $P --cancel --id "$ID" >/dev/null; }
 must $BX ab -p $P -s web-a0000005 -- open https://example.com/opener
 must $BX ab -p $P -s web-a0000005 -- eval "document.body.innerHTML = '<button id=go>sign in</button>'; go.onclick = () => window.open('https://example.org/oauth', 'auth', 'popup')"
 must $BX ab -p $P -s web-a0000005 -- click '#go'; agent_tab https://example.net/other2; sleep 1

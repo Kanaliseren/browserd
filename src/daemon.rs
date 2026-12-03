@@ -635,11 +635,14 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                 // Tabs the event stream missed (it can lag) count as another agent's.
                 for p in &pages {
                     let tid = p["targetId"].as_str().unwrap_or_default().to_string();
-                    let his = f.opened_by_his(&p["openerId"]);
-                    if f.known.insert(tid.clone()) && !his {
-                        intruder = true;
-                    } else if his && !f.family.contains(&tid) {
-                        f.family.push(tid);
+                    // Only tabs created since the handoff began: older ones were sorted by
+                    // `lineage` (an agent's new-tab link stays out).
+                    if f.known.insert(tid.clone()) {
+                        if f.opened_by_his(&p["openerId"]) {
+                            f.family.push(tid);
+                        } else {
+                            intruder = true;
+                        }
                     }
                 }
                 f.family.retain(|t| pages.iter().any(|p| p["targetId"] == t.as_str()));
