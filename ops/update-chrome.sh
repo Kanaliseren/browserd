@@ -38,7 +38,9 @@ printf 'bench passes (case new current):\n%s\n' "$(join <(echo "$r_new") <(echo 
 reject() { echo "kept $cur: $1" >&2; [ "$created" = 1 ] && rm -rf "${VERS:?}/$new"; exit 1; }
 # A run that errored (tooling, launch, network) measured nothing: try again next time.
 ! grep -h 'error:' "$tmp/$new.txt" "$tmp/$cur.txt" >&2 || reject "bench errors (above)"
-[ -n "$r_new" ] && [ "$(cut -d' ' -f1 <<<"$r_new")" = "$(cut -d' ' -f1 <<<"$r_cur")" ] || reject "bench did not run every case on both builds"
+# Every fresh case (no `profile =`) must have a result on both builds.
+want=$(grep -L '^profile' ~/agent-browser/sites/*.toml | xargs -n1 basename | sed 's/\.toml$//' | sort)
+[ -n "$want" ] && [ "$(cut -d' ' -f1 <<<"$r_new")" = "$want" ] && [ "$(cut -d' ' -f1 <<<"$r_cur")" = "$want" ] || reject "bench did not run every case on both builds"
 [ "$(awk '{s+=$2} END {print s+0}' <<<"$r_new")" -gt 0 ] || reject "$new passed nothing"
 worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 || ($3 > 0 && $2 == 0) {print $1}')
 [ -z "$worse" ] || reject "$new does worse on: $worse"

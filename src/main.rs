@@ -240,7 +240,7 @@ async fn run() -> Result<()> {
 /// used with two profiles gets a tab in each instead of `tab_gone`. The length prefix keeps every
 /// (profile, session) pair distinct, since both may contain `-`.
 fn ab_session(profile: &str, session: &str) -> String {
-    if profile == "default" { session.into() } else { format!("p{}-{profile}-{session}", profile.len()) }
+    format!("p{}-{profile}-{session}", profile.len())
 }
 
 /// The CDP target id of the tab agent-browser session `session` is bound to.

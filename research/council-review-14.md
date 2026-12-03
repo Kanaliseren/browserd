@@ -19,3 +19,4 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 ## Results
 Opus 9.5: no real issues; round 13 fixes verified (updater PATH and error rejection, session names, relay accept retry, LimitNOFILE live, harness cleanup sandbox-only). Noted, not changed: leftover `bench-*` lock/target files in agent-browser's runtime dir (tiny, cleared at reboot).
+Sol 8: probe errors read as `wait` and the updater compared only the rows that printed (fixed: the bench reports `error: …` when a run's last probe failed, which the updater rejects, and the updater requires a result for every fresh case on both builds); `default` sessions were unprefixed, so a hand-made `p1-a-web-1` on default met `a` + `web-1` (fixed: every profile is length-prefixed); the harness could pass when an agent action failed (fixed: agent actions must succeed; this caught `example.info`, which doesn't resolve, now example.org/info). Harness 14/14, fresh bench 7/7.

@@ -19,12 +19,14 @@ trap cleanup EXIT
 sleep 1
 front() { node $H/front.mjs "$PORT"; }
 expect() { local got; sleep "$2"; got=$(front); if [[ $got == *"$3"* ]]; then echo "ok    $1"; else echo "FAIL  $1: front is $got, want $3"; fails=$((fails+1)); fi; }
-agent_tab() { $BX ab -p $P -s "web-$(openssl rand -hex 4)" -- open "$1" >/dev/null 2>&1; }
+# An agent action that fails would leave focus alone and let the focus check pass for nothing.
+must() { "$@" >/dev/null 2>&1 || { echo "FAIL  agent action failed: ${*: -2}"; fails=$((fails+1)); }; }
+agent_tab() { must $BX ab -p $P -s "web-$(openssl rand -hex 4)" -- open "$1"; }
 $BX ab -p $P -s web-a0000001 -- open https://example.com/ >/dev/null 2>&1; PORT=$($BX port -p $P)
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc
-$BX ab -p $P -s web-b0000001 -- open https://example.net/ >/dev/null 2>&1; expect "agent tab during handoff -> handoff tab" 1.5 example.com
+must $BX ab -p $P -s web-b0000001 -- open https://example.net/; expect "agent tab during handoff -> handoff tab" 1.5 example.com
 T=$($BX ab -p $P -s web-b0000001 -- tab list --json | jq -r '.data.tabs[] | select(.active) | .tabId')
-$BX ab -p $P -s web-b0000001 -- tab "$T" >/dev/null 2>&1; expect "agent selects its existing tab -> handoff tab" 0.6 example.com
+must $BX ab -p $P -s web-b0000001 -- tab "$T"; expect "agent selects its existing tab -> handoff tab" 0.6 example.com
 VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
 python3 $H/keys.py "$VNC" ctrl+t;                     expect "Nand ctrl+T stays in front" 1.5 chrome://newtab
 agent_tab https://example.edu/;                       expect "agent tab -> Nand's new tab" 1.5 chrome://newtab
@@ -32,7 +34,7 @@ python3 $H/keys.py "$VNC" ctrl+t 'example.org/typed\n'; expect "ctrl+T and a typ
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
 node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in front" 1 example.org/popup
-agent_tab https://example.info/;                      expect "agent tab -> Nand's popup" 1.5 example.org/popup
+agent_tab https://example.org/info;                        expect "agent tab -> Nand's popup" 1.5 example.org/popup
 $BX handoff -p $P -s web-a0000001 >/dev/null;         expect "repeat handoff leaves the popup in front" 1 example.org/popup
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 $BX stop -p bare >/dev/null 2>&1

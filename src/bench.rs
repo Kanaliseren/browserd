@@ -116,12 +116,13 @@ async fn drive(cdp: &Cdp, agent_ws: &str, case: &Case) -> Result<(String, f64, S
     Ok((state, t0.elapsed().as_secs_f64(), chrome))
 }
 
-/// Polls `probe` once a second for up to 45 s, until it says `pass`.
-async fn poll<F: Future<Output = Option<String>>>(mut probe: impl FnMut() -> F) -> String {
+/// Polls `probe` once a second for up to 45 s, until it says `pass`. A probe that ends in an error
+/// reports it (`error: …`), so a run that measured nothing never looks like a site failure.
+async fn poll<F: Future<Output = Result<String>>>(mut probe: impl FnMut() -> F) -> String {
     let (t0, mut state) = (Instant::now(), "wait".to_string());
     while t0.elapsed() < Duration::from_secs(45) && state != "pass" {
         tokio::time::sleep(Duration::from_secs(1)).await;
-        state = probe().await.unwrap_or("wait".into());
+        state = probe().await.unwrap_or_else(|e| format!("error: {e:#}"));
     }
     state
 }
@@ -146,7 +147,7 @@ async fn as_agent(agent_ws: &str, case: &Case, probe: &str) -> Result<String> {
     };
     let r = async {
         ab(&["open", &case.url]).await?;
-        Ok(poll(async || ab(&["eval", probe]).await.ok().and_then(|d| d["result"].as_str().map(String::from))).await)
+        Ok(poll(async || Ok(ab(&["eval", probe]).await?["result"].as_str().context("eval gave no string")?.to_string())).await)
     }
     .await;
     let _ = ab(&["tab", "close"]).await;
@@ -167,7 +168,7 @@ async fn hidden(cdp: &Cdp, case: &Case, probe: &str) -> Result<String> {
         }
         let eval = || async {
             let r = tokio::time::timeout(Duration::from_secs(10), cdp.call("Runtime.evaluate", json!({ "expression": probe, "returnByValue": true }), Some(&session))).await;
-            r.ok()?.ok()?["result"]["value"].as_str().map(String::from)
+            Ok(r.context("tab did not answer in 10 s")??["result"]["value"].as_str().context("eval gave no string")?.to_string())
         };
         Ok(poll(eval).await)
     }
