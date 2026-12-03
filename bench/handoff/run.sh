@@ -43,6 +43,11 @@ $BX handoff -p $P -s web-typo0001 >/dev/null 2>&1 && { echo "FAIL  handoff on a 
 S=$XDG_RUNTIME_DIR/shot.png; t0=$(date +%s%N); $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
 t0=$(date +%s%N); $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1; again=$?; ms2=$(( ($(date +%s%N) - t0) / 1000000 ))
 [ "$(stat -c %a "$S" 2>/dev/null)" = 600 ] && [ $ms -lt 3000 ] && [ $again -ne 0 ] && [ $ms2 -lt 1000 ] && echo "ok    bx shot: background tab in ${ms} ms, 0600, refuses to overwrite" || { echo "FAIL  bx shot (${ms} ms, mode $(stat -c %a "$S" 2>/dev/null), overwrite exit $again in ${ms2} ms)"; fails=$((fails+1)); }
+# The agents' relay keeps Chrome's handshake checks: secret path, no Origin (web pages), local Host.
+AWS=$($BX start -p $P | jq -r .agent_ws); hs() { curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$@"; }
+U=${AWS/ws:/http:}; R=${U%/devtools*}
+codes="$(hs "$U") $(hs "$R/devtools/browser/x") $(hs -H 'Origin: https://evil.example' "$U") $(hs -H 'Host: evil.example' "$U")"
+[ "$codes" = "101 403 403 403" ] && echo "ok    relay refuses wrong path, web origins and foreign hosts" || { echo "FAIL  relay handshake codes: $codes (want 101 403 403 403)"; fails=$((fails+1)); }
 # Closing his last tab ends the handoff.
 $BX ab -p $P -s web-a0000009 -- open https://example.com/solo >/dev/null 2>&1
 ID=$($BX handoff -p $P -s web-a0000009 | jq -r .id); note_vnc; $BX ab -p $P -s web-a0000009 -- tab close >/dev/null 2>&1; sleep 1.5

@@ -8,6 +8,8 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
@@ -33,22 +35,39 @@ pub fn serve(listener: TcpListener, chrome_ws: &str) -> Relay {
     // ws://127.0.0.1:<chrome port>/devtools/browser/<id> -> same path on our port.
     let path = chrome_ws.split("://").nth(1).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("/");
     let ws_url = format!("ws://127.0.0.1:{port}{path}");
-    let upstream = chrome_ws.to_string();
+    let (upstream, path) = (chrome_ws.to_string(), path.to_string());
     let task = tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
-            let upstream = upstream.clone();
+            let (upstream, path) = (upstream.clone(), path.clone());
             tokio::spawn(async move {
-                let _ = pipe(tcp, &upstream).await;
+                let _ = pipe(tcp, &upstream, &path, port).await;
             });
         }
     });
     Relay { ws_url, task }
 }
 
-async fn pipe(tcp: TcpStream, upstream: &str) -> Result<()> {
+/// Chrome's own handshake checks, which the relay would otherwise bypass: the secret browser path,
+/// no `Origin` (a web page's WebSocket always sends one), and a local `Host` (DNS rebinding).
+fn allowed(req: &Request, path: &str, port: u16) -> bool {
+    let host = req.headers().get("host").and_then(|h| h.to_str().ok()).unwrap_or_default();
+    req.uri().path() == path
+        && !req.headers().contains_key("origin")
+        && [format!("127.0.0.1:{port}"), format!("localhost:{port}")].iter().any(|h| h == host)
+}
+
+async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16) -> Result<()> {
     // No size limits: full-page screenshots arrive as one large message.
     let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
-    let agent = tokio_tungstenite::accept_async_with_config(tcp, Some(config)).await?;
+    let check = |req: &Request, resp: Response| {
+        if allowed(req, path, port) {
+            return Ok(resp);
+        }
+        let mut no = ErrorResponse::new(Some("forbidden".into()));
+        *no.status_mut() = StatusCode::FORBIDDEN;
+        Err(no)
+    };
+    let agent = tokio_tungstenite::accept_hdr_async_with_config(tcp, check, Some(config)).await?;
     let (chrome, _) = tokio_tungstenite::connect_async_with_config(upstream, Some(config), false).await?;
     let (mut to_agent, mut from_agent) = agent.split();
     let (mut to_chrome, mut from_chrome) = chrome.split();
@@ -103,5 +122,22 @@ mod tests {
         assert_eq!(out(r#"{"id":2,"method":"Target.createTarget"}"#)["params"]["newWindow"], true);
         assert!(out(r#"{"id":3,"method":"Target.createTarget","params":{},"sessionId":"S"}"#)["params"].get("newWindow").is_none());
         assert!(out(r#"{"id":4,"method":"Runtime.evaluate","params":{"expression":"'Target.createTarget'"}}"#)["params"].get("newWindow").is_none());
+    }
+
+    #[test]
+    fn only_local_clients_with_the_secret_path_get_in() {
+        let req = |path: &str, host: &str, origin: Option<&str>| {
+            let mut b = Request::builder().uri(path).header("host", host);
+            if let Some(o) = origin {
+                b = b.header("origin", o);
+            }
+            b.body(()).unwrap()
+        };
+        let p = "/devtools/browser/abc";
+        assert!(allowed(&req(p, "127.0.0.1:9", None), p, 9));
+        assert!(allowed(&req(p, "localhost:9", None), p, 9));
+        assert!(!allowed(&req("/devtools/browser/x", "127.0.0.1:9", None), p, 9));
+        assert!(!allowed(&req(p, "127.0.0.1:9", Some("https://evil.example")), p, 9));
+        assert!(!allowed(&req(p, "evil.example:9", None), p, 9));
     }
 }
