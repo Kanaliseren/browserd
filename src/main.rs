@@ -156,7 +156,7 @@ async fn run() -> Result<()> {
             let err = std::process::Command::new("agent-browser")
                 // Chrome's own announced endpoint, not a port probe. Idle sessions detach after
                 // 10 min, so an abandoned agent doesn't keep Chrome "active".
-                .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", &session, "--pin-tab", "--idle-timeout", "10m"])
+                .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", &ab_session(&p.profile, &session), "--pin-tab", "--idle-timeout", "10m"])
                 .args(&args)
                 .exec();
             bail!("agent-browser did not run: {err}");
@@ -236,11 +236,17 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
+/// agent-browser's session names are global and pin a tab: scope them by profile, so one name
+/// used with two profiles gets a tab in each instead of `tab_gone`.
+fn ab_session(profile: &str, session: &str) -> String {
+    if profile == "default" { session.into() } else { format!("{profile}--{session}") }
+}
+
 /// The CDP target id of the tab agent-browser session `session` is bound to.
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
     let v = call("POST", "/start", json!({ "profile": profile })).await?;
     let out = tokio::process::Command::new("agent-browser")
-        .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", session, "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
+        .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", &ab_session(profile, session), "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
         .output()
         .await
         .context("agent-browser did not run")?;

@@ -1,4 +1,4 @@
 url = "https://www.scrapingcourse.com/cloudflare-challenge"
 pass = "bypassed the cloudflare challenge"
 background = true
-note = "Turnstile in a background tab (agents share one window)"
+note = "Turnstile in a hidden background tab of a shared window"

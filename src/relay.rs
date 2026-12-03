@@ -37,9 +37,12 @@ pub fn serve(listener: TcpListener, chrome_ws: &str) -> Relay {
     let ws_url = format!("ws://127.0.0.1:{port}{path}");
     let (upstream, path) = (chrome_ws.to_string(), path.to_string());
     let task = tokio::spawn(async move {
+        // Connections live in this task's set, so stopping the relay (Chrome closed) ends them too.
+        let mut conns = tokio::task::JoinSet::new();
         while let Ok((tcp, _)) = listener.accept().await {
+            while conns.try_join_next().is_some() {}
             let (upstream, path) = (upstream.clone(), path.clone());
-            tokio::spawn(async move {
+            conns.spawn(async move {
                 let _ = pipe(tcp, &upstream, &path, port).await;
             });
         }
@@ -57,8 +60,8 @@ fn allowed(req: &Request, path: &str, port: u16) -> bool {
 }
 
 async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16) -> Result<()> {
-    // No size limits: full-page screenshots arrive as one large message.
-    let config = WebSocketConfig::default().max_message_size(None).max_frame_size(None);
+    // Full-page screenshots arrive as one large message; Chrome's own cap is 256 MB.
+    let config = WebSocketConfig::default().max_message_size(Some(256 << 20)).max_frame_size(Some(256 << 20));
     let check = |req: &Request, resp: Response| {
         if allowed(req, path, port) {
             return Ok(resp);
@@ -67,8 +70,12 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16) -> Result<(
         *no.status_mut() = StatusCode::FORBIDDEN;
         Err(no)
     };
-    let agent = tokio_tungstenite::accept_hdr_async_with_config(tcp, check, Some(config)).await?;
-    let (chrome, _) = tokio_tungstenite::connect_async_with_config(upstream, Some(config), false).await?;
+    let handshake = async {
+        let agent = tokio_tungstenite::accept_hdr_async_with_config(tcp, check, Some(config)).await?;
+        let (chrome, _) = tokio_tungstenite::connect_async_with_config(upstream, Some(config), false).await?;
+        anyhow::Ok((agent, chrome))
+    };
+    let (agent, chrome) = tokio::time::timeout(std::time::Duration::from_secs(10), handshake).await??;
     let (mut to_agent, mut from_agent) = agent.split();
     let (mut to_chrome, mut from_chrome) = chrome.split();
     let up = async {

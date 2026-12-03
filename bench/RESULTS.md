@@ -73,3 +73,7 @@ x11vnc leak: each killed x11vnc left 62 SysV shm segments; a day of handoff test
 ## 2026-12-03: a window per agent tab
 
 Agents' tabs shared one window, so all but the front one got no frames: `bx shot` timed out (~20 s), agent-browser `screenshot` timed out, clicks took ~5 s. `bx ab` now connects through a relay in the service that adds `newWindow: true` to agents' `Target.createTarget`. Covered windows keep rendering on Xvfb (no occlusion tracking): two agents plus `tab new`, each in its own window; `bx shot` 40–60 ms on a covered tab, click 10 ms, agent-browser `screenshot` 0.1 s. Windows open at 0,0 at full size, so `screenX` stays 0 (an off-screen window, 3000 px left, also rendered but would show `screenX > screen.width`). `bx bench --fresh`: 6/7 at 3/3, cf-antibot 2/3 (known noise, see the A/B above); google-signin 3/3 on the restarted service; `bench/handoff/run.sh` 13/13.
+
+## 2026-12-03: the bench drives cases as agents do
+
+With the relay, raw-CDP bench tabs in a new window passed cf-turnstile only 19/27 (the old first-tab path 6/6), while agent-browser through the relay passed 10/10 in fresh browsers. The bench now runs every case through agent-browser and the relay (`background = true` keeps raw CDP in a hidden tab). `bx bench --fresh`: 7/7 at 3/3; cf-turnstile 6/6; google-signin 3/3.

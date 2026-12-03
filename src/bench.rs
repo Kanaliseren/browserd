@@ -1,6 +1,7 @@
 //! `bx bench`: every site case in `sites/` through the same launch path the service uses.
 //! Fresh cases launch their own browser on a throwaway profile; signed-in cases (`profile = …`)
-//! run in a new tab of the service's browser for that profile, never a second Chrome on it.
+//! run in the service's browser for that profile, never a second Chrome on it. Cases are driven
+//! the way agents drive pages: agent-browser through the relay.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -22,8 +23,8 @@ struct Case {
     pass_js: Option<String>,
     /// Run on this persistent profile (through the service) to check a sign-in still holds.
     profile: Option<String>,
-    /// Run in a background tab (another tab in front), as when agents share a window. Signed-in
-    /// cases default to true (they share Nand's window); set false to run in front.
+    /// Run in a hidden background tab (another tab in front in the same window), over raw CDP.
+    /// Otherwise the case runs as an agent: agent-browser through the relay, in its own window.
     background: Option<bool>,
     #[serde(default)]
     note: String,
@@ -86,22 +87,13 @@ async fn one(case: &Case) -> Result<(String, f64, String)> {
     if let Some(profile) = &case.profile {
         let v = crate::call("POST", "/start", json!({ "profile": profile })).await?;
         let cdp = Cdp::connect(v["ws"].as_str().context("no ws")?).await?;
-        let t = cdp.call("Target.createTarget", json!({ "url": "about:blank", "background": case.background.unwrap_or(true) }), None).await?;
-        let id = t["targetId"].as_str().context("no target")?.to_string();
-        let r = drive(&cdp, &id, case).await;
-        let _ = cdp.call("Target.closeTarget", json!({ "targetId": id }), None).await;
-        return r;
+        return drive(&cdp, v["agent_ws"].as_str().context("no agent endpoint")?, case).await;
     }
     let dir = std::env::temp_dir().join(format!("bx-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let r = async {
         let browser = Browser::launch("bench", &dir).await?;
-        let mut id = browser.cdp.pages().await?.first().and_then(|p| p["targetId"].as_str().map(String::from)).context("no tab")?;
-        if case.background.unwrap_or(false) {
-            let t = browser.cdp.call("Target.createTarget", json!({ "url": "about:blank", "background": true }), None).await?;
-            id = t["targetId"].as_str().context("no target")?.to_string();
-        }
-        let r = drive(&browser.cdp, &id, case).await;
+        let r = drive(&browser.cdp, &browser.relay.ws_url, case).await;
         browser.close().await;
         r
     }
@@ -110,17 +102,8 @@ async fn one(case: &Case) -> Result<(String, f64, String)> {
     r
 }
 
-async fn drive(cdp: &std::sync::Arc<Cdp>, id: &str, case: &Case) -> Result<(String, f64, String)> {
+async fn drive(cdp: &Cdp, agent_ws: &str, case: &Case) -> Result<(String, f64, String)> {
     let chrome = cdp.call("Browser.getVersion", json!({}), None).await?["product"].as_str().unwrap_or_default().to_string();
-    let a = cdp.call("Target.attachToTarget", json!({ "targetId": id, "flatten": true }), None).await?;
-    let session = a["sessionId"].as_str().context("no session")?.to_string();
-    let t0 = Instant::now();
-    let nav: Result<Value> = cdp.call("Page.navigate", json!({ "url": case.url }), Some(&session)).await;
-    let _ = cdp.call("Target.detachFromTarget", json!({ "sessionId": session }), None).await;
-    if let Some(e) = nav?["errorText"].as_str() {
-        bail!("navigation failed: {e}");
-    }
-
     let pass = match (&case.pass, &case.pass_js) {
         (_, Some(js)) => js.clone(),
         (Some(re), None) => format!("new RegExp({}, 'i').test(document.body ? document.body.innerText : '')", serde_json::to_string(re)?),
@@ -128,13 +111,68 @@ async fn drive(cdp: &std::sync::Arc<Cdp>, id: &str, case: &Case) -> Result<(Stri
     };
     // The case's own assertion decides; the detector only explains a failure.
     let probe = format!("(() => {{ try {{ if ({pass}) return 'pass'; }} catch (e) {{}} const s = {DETECT}; return s === 'ok' ? 'wait' : s; }})()");
-    let mut state = "wait".to_string();
-    while t0.elapsed() < Duration::from_secs(45) {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        state = cdp.eval(id, &probe, Duration::from_secs(10)).await.ok().and_then(|v| v.as_str().map(String::from)).unwrap_or("wait".into());
-        if state == "pass" {
-            break;
-        }
-    }
+    let t0 = Instant::now();
+    let state = if case.background == Some(true) { hidden(cdp, case, &probe).await? } else { as_agent(agent_ws, case, &probe).await? };
     Ok((state, t0.elapsed().as_secs_f64(), chrome))
+}
+
+/// Polls `probe` once a second for up to 45 s, until it says `pass`.
+async fn poll<F: Future<Output = Option<String>>>(mut probe: impl FnMut() -> F) -> String {
+    let (t0, mut state) = (Instant::now(), "wait".to_string());
+    while t0.elapsed() < Duration::from_secs(45) && state != "pass" {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        state = probe().await.unwrap_or("wait".into());
+    }
+    state
+}
+
+/// The case as an agent meets it: `bx ab`'s agent-browser, through the relay (a window of its own).
+/// Raw CDP in a new window passed Turnstile less often (19/27) than agent-browser did (10/10).
+async fn as_agent(agent_ws: &str, case: &Case, probe: &str) -> Result<String> {
+    let mut b = [0u8; 4];
+    getrandom::fill(&mut b)?;
+    let session = format!("bench-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
+    let ab = async |args: &[&str]| -> Result<Value> {
+        let run = tokio::process::Command::new("agent-browser")
+            .args(["--cdp", agent_ws, "--session", &session, "--pin-tab", "--idle-timeout", "1m"])
+            .args(args)
+            .arg("--json")
+            .kill_on_drop(true)
+            .output();
+        let out = tokio::time::timeout(Duration::from_secs(60), run).await.context("agent-browser hung")??;
+        let v: Value = serde_json::from_slice(&out.stdout).context("agent-browser gave no JSON")?;
+        anyhow::ensure!(v["success"] == true, "agent-browser {}: {}", args[0], v["error"]);
+        Ok(v["data"].clone())
+    };
+    let r = async {
+        ab(&["open", &case.url]).await?;
+        Ok(poll(async || ab(&["eval", probe]).await.ok().and_then(|d| d["result"].as_str().map(String::from))).await)
+    }
+    .await;
+    let _ = ab(&["tab", "close"]).await;
+    let _ = ab(&["close"]).await;
+    r
+}
+
+/// The case in a hidden tab behind another in the same window (a page's or Nand's background tab).
+async fn hidden(cdp: &Cdp, case: &Case, probe: &str) -> Result<String> {
+    let t = cdp.call("Target.createTarget", json!({ "url": "about:blank", "background": true }), None).await?;
+    let id = t["targetId"].as_str().context("no target")?.to_string();
+    let a = cdp.call("Target.attachToTarget", json!({ "targetId": id, "flatten": true }), None).await?;
+    let session = a["sessionId"].as_str().context("no session")?.to_string();
+    let r = async {
+        let nav = cdp.call("Page.navigate", json!({ "url": case.url }), Some(&session)).await?;
+        if let Some(e) = nav["errorText"].as_str() {
+            bail!("navigation failed: {e}");
+        }
+        let eval = || async {
+            let r = tokio::time::timeout(Duration::from_secs(10), cdp.call("Runtime.evaluate", json!({ "expression": probe, "returnByValue": true }), Some(&session))).await;
+            r.ok()?.ok()?["result"]["value"].as_str().map(String::from)
+        };
+        Ok(poll(eval).await)
+    }
+    .await;
+    let _ = cdp.call("Target.detachFromTarget", json!({ "sessionId": session }), None).await;
+    let _ = cdp.call("Target.closeTarget", json!({ "targetId": id }), None).await;
+    r
 }
