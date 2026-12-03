@@ -585,8 +585,11 @@ struct Front {
 }
 
 impl Front {
-    fn opened_by_his(&self, opener: &Value) -> bool {
-        opener.as_str().is_some_and(|o| self.family.iter().any(|f| f == o))
+    /// A new tab is his if one of his opened it, or it starts on the new-tab page (ctrl+T or +;
+    /// agents' tabs start on about:blank or a URL).
+    fn is_his(&self, page: &Value) -> bool {
+        page["openerId"].as_str().is_some_and(|o| self.family.iter().any(|f| f == o))
+            || matches!(page["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"))
     }
 
     fn back(&self) -> String {
@@ -623,7 +626,7 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                 if !f.known.insert(tid.clone()) {
                     continue;
                 }
-                if f.opened_by_his(&info["openerId"]) || matches!(info["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/")) {
+                if f.is_his(info) {
                     // ctrl+T puts the keyboard in the address bar, so the new page never reports
                     // focus: it's the one he's on until another of his has the keyboard.
                     f.family.push(tid.clone());
@@ -656,7 +659,7 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                     // Only tabs created since the handoff began: older ones were sorted by
                     // `lineage` (an agent's new-tab link stays out).
                     if f.known.insert(tid.clone()) {
-                        if f.opened_by_his(&p["openerId"]) {
+                        if f.is_his(p) {
                             f.family.push(tid);
                         } else {
                             intruder = true;
