@@ -19,3 +19,4 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 ## Results
 Opus 9: the sweep re-adopted the agent's new-tab link on its first tick (known at start, opener in the family), so closing the agent's tab didn't cancel the handoff and put Nand on the Terms tab. Fixed: the sweep adopts only tabs created since the handoff began. Harness: "closing it cancels, though its new-tab link is still open" (fails on 7977015); 18/18.
+Sol 9: the same re-adopted new-tab link as Opus (fixed in 59dbc38, with the harness close step Sol suggested).
