@@ -50,7 +50,10 @@ enum Cmd {
         /// What Nand should do, shown on the page.
         #[arg(long, default_value = "")]
         reason: String,
-        /// Your tab's URL (`bx ab -s <session> -- get url`); brought to the front for Nand.
+        /// Your session (from `bx session`): its tab is brought to the front for Nand.
+        #[arg(short, long)]
+        session: Option<String>,
+        /// Or your tab's URL, if no other tab shows the same page.
         #[arg(long)]
         url: Option<String>,
         /// Cancel your handoff instead (needs --id).
@@ -148,8 +151,12 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::Check(p) => call("POST", "/check", json!({ "profile": p.profile })).await?,
-        Cmd::Handoff { p, reason, url, cancel, id } => {
-            call("POST", "/handoff", json!({ "profile": p.profile, "reason": reason, "url": url, "cancel": cancel, "id": id })).await?
+        Cmd::Handoff { p, reason, session, url, cancel, id } => {
+            let target = match (&session, cancel) {
+                (Some(s), false) => Some(session_tab(&p.profile, s).await?),
+                _ => None,
+            };
+            call("POST", "/handoff", json!({ "profile": p.profile, "reason": reason, "url": url, "target": target, "cancel": cancel, "id": id })).await?
         }
         Cmd::Wait { p, id, timeout } => call("POST", "/wait", json!({ "profile": p.profile, "id": id, "timeout": timeout })).await?,
         Cmd::Stop(p) => call("POST", "/stop", json!({ "profile": p.profile })).await?,
@@ -174,6 +181,20 @@ async fn run() -> Result<()> {
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
+}
+
+/// The CDP target id of the tab agent-browser session `session` is bound to.
+async fn session_tab(profile: &str, session: &str) -> Result<String> {
+    let v = call("POST", "/start", json!({ "profile": profile })).await?;
+    let out = tokio::process::Command::new("agent-browser")
+        .args(["--cdp", v["ws"].as_str().context("no ws url")?, "--session", session, "--pin-tab", "tab", "list", "--json"])
+        .output()
+        .await
+        .context("agent-browser did not run")?;
+    let list: Value = serde_json::from_slice(&out.stdout).context("unexpected `tab list --json` output")?;
+    let tabs = list["data"]["tabs"].as_array().context("no tabs in `tab list --json`")?;
+    let tab = tabs.iter().find(|t| t["active"] == true).context("session has no tab; `bx ab -s <session> -- tab new <url>` first")?;
+    Ok(tab["targetId"].as_str().context("tab without targetId")?.to_string())
 }
 
 /// One HTTP/1.1 request to the service's unix socket (axum answers JSON with Content-Length).

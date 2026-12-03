@@ -75,10 +75,12 @@ pub fn list() -> Result<BTreeMap<String, Vec<String>>> {
 /// The current 2FA code from field `totp` (an otpauth:// URI or a base32 seed).
 pub fn totp(name: &str) -> Result<String> {
     let seed = get(name, "totp")?;
+    // Parser errors can quote the seed, so they're replaced, never shown.
+    let bad = || anyhow::anyhow!("field `totp` of `{name}` is not a valid otpauth:// URI or base32 seed");
     let t = if seed.starts_with("otpauth://") {
-        totp_rs::TOTP::from_url_unchecked(&seed)?
+        totp_rs::TOTP::from_url_unchecked(&seed).map_err(|_| bad())?
     } else {
-        let bytes = totp_rs::Secret::Encoded(seed.replace(' ', "").to_uppercase()).to_bytes().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let bytes = totp_rs::Secret::Encoded(seed.replace(' ', "").to_uppercase()).to_bytes().map_err(|_| bad())?;
         totp_rs::TOTP::new_unchecked(totp_rs::Algorithm::SHA1, 6, 1, 30, bytes, None, String::new())
     };
     Ok(t.generate_current()?)

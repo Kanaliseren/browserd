@@ -262,6 +262,9 @@ struct Req {
     cancel: bool,
     #[serde(default)]
     id: Option<String>,
+    /// The agent's tab (CDP target id), resolved by `bx handoff -s <session>`.
+    #[serde(default)]
+    target: Option<String>,
     #[serde(default)]
     timeout: u64,
 }
@@ -392,7 +395,7 @@ async fn list(State(app): State<App>) -> Response {
 /// Every tab of the profile with what it shows (ok, challenge, blocked). Queried outside the slot
 /// lock, finished by `deadline` (tabs not reached read "unknown").
 /// Runs in its own task, so a disconnecting client never drops an eval between attach and detach.
-async fn tabs(app: &App, profile: &str, deadline: Instant) -> Result<Value> {
+async fn tabs(app: &App, profile: &str, deadline: Instant, only: Option<String>) -> Result<Value> {
     valid(profile)?;
     let cdp = {
         let s = existing(app, profile).context("not running; `bx start` first")?;
@@ -405,25 +408,31 @@ async fn tabs(app: &App, profile: &str, deadline: Instant) -> Result<Value> {
         live.touched = Instant::now();
         live.browser.cdp.clone()
     };
-    tokio::spawn(scan(cdp, deadline)).await?
+    tokio::spawn(scan(cdp, deadline, only)).await?
 }
 
-async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant) -> Result<Value> {
+/// Tab states, with URLs cut to origin + path: other agents' tabs may hold tokens in the query.
+async fn scan(cdp: Arc<crate::cdp::Cdp>, deadline: Instant, only: Option<String>) -> Result<Value> {
     let mut out = vec![];
     for p in cdp.pages().await? {
         let id = p["targetId"].as_str().unwrap_or_default();
+        if only.as_ref().is_some_and(|o| o != id) {
+            continue;
+        }
         // A tab stuck on an alert or a hung renderer must not stall `bx check` / `bx wait`.
         let left = deadline.saturating_duration_since(Instant::now()).min(Duration::from_secs(3));
         let state = if left.is_zero() { None } else { cdp.eval(id, DETECT, left).await.ok() }
             .and_then(|v| v.as_str().map(String::from))
             .unwrap_or("unknown".into());
-        out.push(json!({ "url": p["url"], "title": p["title"], "state": state }));
+        let url = p["url"].as_str().unwrap_or_default();
+        let url = url.split(['?', '#']).next().unwrap_or_default();
+        out.push(json!({ "url": url, "title": p["title"], "state": state }));
     }
     Ok(json!(out))
 }
 
 async fn check(State(app): State<App>, Json(r): Json<Req>) -> Response {
-    reply(tabs(&app, &r.profile, Instant::now() + Duration::from_secs(20)).await.map(|t| json!({ "profile": r.profile, "tabs": t })))
+    reply(tabs(&app, &r.profile, Instant::now() + Duration::from_secs(20), None).await.map(|t| json!({ "profile": r.profile, "tabs": t })))
 }
 
 async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
@@ -433,9 +442,12 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     let base = live_base().await; // before the slot lock: it may call tailscale
     let run_dir = app.run_dir.clone();
     let res = with_live(&app, &r.profile, async |live| {
-        let target = match &r.url {
-            Some(url) => Some(find_tab(&live.browser.cdp.pages().await?, url)?),
-            None => None,
+        let pages = live.browser.cdp.pages().await?;
+        let target = match (&r.target, &r.url) {
+            (Some(t), _) if pages.iter().any(|p| p["targetId"] == t.as_str()) => Some(t.clone()),
+            (Some(_), _) => bail!("your session's tab is gone; `bx ab -s <session> -- tab new <url>` first"),
+            (None, Some(url)) => Some(find_tab(&pages, url)?),
+            (None, None) => None,
         };
         // One handoff per profile (one screen). A repeat call for the same tab gets the same link;
         // anything else is refused before Nand's view changes.
@@ -467,6 +479,10 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             let t = hex(24);
             app.tokens.lock().unwrap().insert(t.clone(), r.profile.clone());
             let id = hex(4); // the agent's handle; independent of the secret link token
+            if let Some(t) = &target {
+                let known = pages.iter().filter_map(|p| p["targetId"].as_str().map(String::from)).collect();
+                tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), t.clone(), live.browser.cdp.clone(), known));
+            }
             live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending });
         }
         let h = live.handoff.as_ref().expect("set above");
@@ -474,6 +490,30 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     })
     .await;
     reply(res)
+}
+
+/// While handoff `id` is pending, keeps its tab in front of tabs other agents open (Nand's view is
+/// the whole screen). Popups opened by that tab itself (OAuth, passkey) are left in front.
+async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, mut known: std::collections::HashSet<String>) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Some(s) = existing(&app, &profile) else { return };
+        let pending = s.lock().await.as_ref().and_then(|l| l.handoff.as_ref()).is_some_and(|h| h.id == id && state_name(h) == "pending");
+        if !pending {
+            return;
+        }
+        let Ok(pages) = cdp.pages().await else { return };
+        let mut intruder = false;
+        for p in &pages {
+            let tid = p["targetId"].as_str().unwrap_or_default();
+            if known.insert(tid.to_string()) && p["openerId"] != target.as_str() {
+                intruder = true;
+            }
+        }
+        if intruder {
+            let _ = cdp.call("Target.activateTarget", json!({ "targetId": target }), None).await;
+        }
+    }
 }
 
 /// The tab showing `url`: an exact match, else the only tab whose URL contains it. Ambiguity is an
@@ -484,7 +524,7 @@ fn find_tab(pages: &[Value], url: &str) -> Result<String> {
     match hits.as_slice() {
         [one] => Ok(one["targetId"].as_str().context("tab without id")?.to_string()),
         [] => bail!("no tab with URL {url} (see `bx check`)"),
-        _ => bail!("{} tabs show {url}; pass your tab's full URL (`get url`), or wait until the other agent's tab moves on", hits.len()),
+        _ => bail!("{} tabs show {url}; use `bx handoff -s <session>` to name your own tab", hits.len()),
     }
 }
 
@@ -515,23 +555,31 @@ async fn wait(State(app): State<App>, Json(r): Json<Req>) -> Response {
     // The final tab scan fits inside the timeout, so an agent's tool call never overruns.
     let scan = Duration::from_secs(10).min((until - Instant::now()) / 4);
     loop {
-        let state = {
+        let (state, target) = {
             let s = existing(&app, &r.profile);
             let mut g = match &s {
-                Some(s) => Some(s.lock().await),
+                // A launch or close can hold the lock for a while; the timeout still holds.
+                Some(s) => match tokio::time::timeout_at(until.into(), s.lock()).await {
+                    Ok(g) => Some(g),
+                    Err(_) => return reply(Ok(json!({ "profile": r.profile, "handoff": "pending" }))),
+                },
                 None => None,
             };
             let current = g.as_mut().and_then(|g| g.as_mut()).and_then(|live| {
                 live.touched = Instant::now();
-                live.handoff.as_ref().filter(|h| r.id.as_ref().is_none_or(|id| *id == h.id)).map(state_name)
+                live.handoff.as_ref().filter(|h| r.id.as_ref().is_none_or(|id| *id == h.id)).map(|h| (state_name(h), h.target.clone()))
             });
             current
-                .or_else(|| r.id.as_ref().and_then(|id| app.ended.lock().unwrap().get(id).copied()))
-                .unwrap_or("none")
+                .or_else(|| r.id.as_ref().and_then(|id| app.ended.lock().unwrap().get(id).map(|s| (*s, None))))
+                .unwrap_or(("none", None))
         };
         if state != "pending" || Instant::now() + scan >= until {
-            let t = tabs(&app, &r.profile, Instant::now() + scan).await.unwrap_or(json!([]));
-            return reply(Ok(json!({ "profile": r.profile, "handoff": state, "tabs": t })));
+            // Only the handoff's own tab: the agent needs its state, not other agents' URLs.
+            let tab = match target {
+                Some(t) => tabs(&app, &r.profile, Instant::now() + scan, Some(t)).await.ok().and_then(|v| v.get(0).cloned()),
+                None => None,
+            };
+            return reply(Ok(json!({ "profile": r.profile, "handoff": state, "tab": tab })));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

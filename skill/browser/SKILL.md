@@ -25,15 +25,15 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 - Everything after `--` is agent-browser; `agent-browser skills get core` documents it. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
 - Profile `default` is Nand's identity, shared by all agents, and keeps his sign-ins. Use `bx ab -p <name> …` only for a second account on the same site.
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
-- `tab_gone` (e.g. after a browser restart): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` alone keeps failing.
+- `tab_gone` (the browser restarted): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` keeps failing. Use `tab new` only after `tab_gone`.
 
 ## Human checks, logins, 2FA, passkeys
 
 `bx check` reports `challenge` by matching text, so confirm with a snapshot. When a check, login, 2FA or passkey prompt needs Nand:
 
-1. `bx handoff --url "<your tab's URL from: bx ab -s <name> -- get url>" --reason "<what Nand should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It brings your tab to the front.
+1. `bx handoff -s <name> --reason "<what Nand should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It keeps your tab in front for Nand until he's done.
 2. Show Nand the link immediately, in a message that stays visible: in T3 call `send_to_user`; otherwise end your reply with it. As a subagent, return it to your parent.
-3. `bx wait --id <id>` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: hand off again).
+3. `bx wait --id <id>` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: hand off again). `"tab"` shows your tab's state.
 4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. To withdraw yours: `bx handoff --cancel --id <id>`.
 
 The profile keeps the session afterwards, so this should be rare. Don't try to solve CAPTCHAs or bot checks yourself; hand them off.
@@ -41,7 +41,7 @@ The profile keeps the session afterwards, so this should be rare. Don't try to s
 ## Stored logins
 
 - `bx secret list`: names and fields, no values.
-- Fill: `bx ab -s <name> -- fill @e5 "$(bx secret get meta password)"`. 2FA code: `bx totp meta`.
+- Fill: `bx ab -s <name> -- fill @e5 "$(bx secret get meta password)"`; 2FA: `fill @e7 "$(bx totp meta)"`. Keep them inside `$(…)` so values never land in your output.
 - Ask Nand for a login only when a page needs one: T3 `request_secret` with `delivery: "file"`, one field each (username, password, totp seed if he has one). Then `bx secret set <site> <field> --file <path>` and delete the file.
 - Never print secret values in chat, logs, commits or screenshots.
 
