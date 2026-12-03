@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Opus 9: cd98c0b treated every tab the agent's tab opened as a popup, so after another agent took the screen a handoff started Nand on the agent's Terms tab (new-tab link). Fixed: only children in a different window than their opener count (popups get their own window; target=_blank tabs share the opener's; window-based, so COOP's `canAccessOpener: false` doesn't matter). Harness: "handoff lands on the agent's page, not its new-tab link" (fails on cd98c0b), and the popup case now also has another agent take the screen first; 17/17.

@@ -50,10 +50,16 @@ AWS=$($BX start -p $P | jq -r .agent_ws); hs() { curl -s -o /dev/null -w '%{http
 U=${AWS/ws:/http:}; R=${U%/devtools*}
 codes="$(hs "$U") $(hs "$R/devtools/browser/x") $(hs -H 'Origin: https://evil.example' "$U") $(hs -H 'Host: evil.example' "$U")"
 [ "$codes" = "101 403 403 403" ] && echo "ok    relay refuses wrong path, web origins and foreign hosts" || { echo "FAIL  relay handshake codes: $codes (want 101 403 403 403)"; fails=$((fails+1)); }
-# An agent's sign-in popup, open before the handoff, stays above its opener.
+# A handoff starts on the agent's page, not on a link it opened in a new tab, even after another
+# agent took the screen; a sign-in popup it opened stays above it.
+must $BX ab -p $P -s web-a0000006 -- open https://example.com/captcha
+must $BX ab -p $P -s web-a0000006 -- eval "document.body.innerHTML = '<a id=terms href=https://example.org/terms target=_blank>terms</a>'"
+must $BX ab -p $P -s web-a0000006 -- click '#terms'; agent_tab https://example.net/other; sleep 1
+ID=$($BX handoff -p $P -s web-a0000006 | jq -r .id); note_vnc; expect "handoff lands on the agent's page, not its new-tab link" 1 example.com/captcha
+$BX handoff -p $P --cancel --id "$ID" >/dev/null
 must $BX ab -p $P -s web-a0000005 -- open https://example.com/opener
 must $BX ab -p $P -s web-a0000005 -- eval "document.body.innerHTML = '<button id=go>sign in</button>'; go.onclick = () => window.open('https://example.org/oauth', 'auth', 'popup')"
-must $BX ab -p $P -s web-a0000005 -- click '#go'; sleep 1
+must $BX ab -p $P -s web-a0000005 -- click '#go'; agent_tab https://example.net/other2; sleep 1
 ID=$($BX handoff -p $P -s web-a0000005 | jq -r .id); note_vnc; expect "agent's popup stays in front at handoff" 1 example.org/oauth
 agent_tab https://example.org/later;                  expect "agent tab -> the popup" 1.5 example.org/oauth
 $BX handoff -p $P --cancel --id "$ID" >/dev/null

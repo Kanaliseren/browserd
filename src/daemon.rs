@@ -494,7 +494,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
         // page. A repeat call leaves the screen alone: Nand may be in a popup of that tab by now.
         let start = match (&target, repeat) {
             (Some(t), false) => {
-                let family = lineage(&pages, t);
+                let family = lineage(&live.browser.cdp, &pages, t).await;
                 let first = bring_front(&live.browser.cdp, &family).await?;
                 Some((family, first))
             }
@@ -528,21 +528,25 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     reply(res)
 }
 
-/// The handoff tab and the popups it opened (and theirs).
-fn lineage(pages: &[Value], root: &str) -> Vec<String> {
-    let mut family = vec![root.to_string()];
-    loop {
-        let more: Vec<String> = pages
-            .iter()
-            .filter(|p| p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o)))
-            .filter_map(|p| p["targetId"].as_str().map(String::from))
-            .filter(|t| !family.contains(t))
-            .collect();
-        if more.is_empty() {
-            return family;
+/// The handoff tab and the popups it opened (and theirs). A popup (`window.open` with features,
+/// as sign-in flows use) gets a window of its own; a link opened in a new tab shares its opener's
+/// window and is left out, so Nand starts on the agent's page, not its Terms tab.
+async fn lineage(cdp: &crate::cdp::Cdp, pages: &[Value], root: &str) -> Vec<String> {
+    let window = async |t: &str| cdp.call("Browser.getWindowForTarget", json!({ "targetId": t }), None).await.ok().map(|w| w["windowId"].clone());
+    let mut family = vec![(root.to_string(), window(root).await)];
+    let mut i = 0;
+    while i < family.len() {
+        let (parent, parent_window) = family[i].clone();
+        for p in pages.iter().filter(|p| p["openerId"] == parent.as_str()) {
+            let Some(t) = p["targetId"].as_str() else { continue };
+            let w = window(t).await;
+            if w.is_some() && w != parent_window && !family.iter().any(|(f, _)| f == t) {
+                family.push((t.to_string(), w));
+            }
         }
-        family.extend(more);
+        i += 1;
     }
+    family.into_iter().map(|(t, _)| t).collect()
 }
 
 const IN_FRONT: &str = "document.visibilityState === 'visible' && document.hasFocus()";
