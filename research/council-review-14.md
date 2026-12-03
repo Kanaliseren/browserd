@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Opus 9.5: no real issues; round 13 fixes verified (updater PATH and error rejection, session names, relay accept retry, LimitNOFILE live, harness cleanup sandbox-only). Noted, not changed: leftover `bench-*` lock/target files in agent-browser's runtime dir (tiny, cleared at reboot).
