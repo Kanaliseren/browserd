@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Opus 9.5: no real issues; round 14 fixes verified (harness `must`, bench `error:` on unresolvable cases on both paths, updater rejection and case set, prefixed sessions).
