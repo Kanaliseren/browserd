@@ -22,8 +22,9 @@ new=$("$tmp/x/opt/google/chrome/chrome" --version | tr -cd '0-9.')
 cur=$(basename "$(readlink -f "$OPT/google-chrome")")
 echo "current: $cur; latest: $new"
 [ "$new" = "$cur" ] && exit 0
-rm -rf "${VERS:?}/$new"
-mv "$tmp/x" "$VERS/$new"
+# The same version may already be installed (a rollback) and in use: then reuse it, never replace it.
+created=0
+if [ ! -d "$VERS/$new" ]; then mv "$tmp/x" "$VERS/$new"; created=1; fi
 # Live third-party sites flake now and then, so the new build is compared with the current one,
 # back to back, case by case: it may lose one run per case, but must pass every case the current
 # build passes at least once.
@@ -31,7 +32,7 @@ passes() { { BX_CHROME="$1" bx bench --fresh --runs 3 || true; } | awk 'NR>1 && 
 r_new=$(passes "$VERS/$new/opt/google/chrome/chrome")
 r_cur=$(passes "$VERS/$cur/opt/google/chrome/chrome")
 printf 'bench passes (case new current):\n%s\n' "$(join <(echo "$r_new") <(echo "$r_cur"))"
-reject() { echo "kept $cur: $1" >&2; rm -rf "${VERS:?}/$new"; exit 1; }
+reject() { echo "kept $cur: $1" >&2; [ "$created" = 1 ] && rm -rf "${VERS:?}/$new"; exit 1; }
 [ -n "$r_new" ] && [ "$(cut -d' ' -f1 <<<"$r_new")" = "$(cut -d' ' -f1 <<<"$r_cur")" ] || reject "bench did not run every case on both builds"
 [ "$(awk '{s+=$2} END {print s+0}' <<<"$r_new")" -gt 0 ] || reject "$new passed nothing"
 worse=$(join <(echo "$r_new") <(echo "$r_cur") | awk '$2 + 1 < $3 || ($3 > 0 && $2 == 0) {print $1}')

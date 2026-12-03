@@ -19,3 +19,6 @@ Round 8 findings and fixes: "Results" in research/council-review-8.md. Verify th
 
 
 Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypresses over x11vnc); run it in your sandbox build.
+
+## Results
+Sol 7.5: (1) busy renderer delayed the refocus ~0.4 s (fixed: keep_front split into an event loop that answers targetCreated at once and a 0.3 s sweep whose focus checks run concurrently, 0.3 s bound); (2) closing the last handoff tab left the handoff pending with a live link (fixed: it cancels and disconnects the viewer; tested); (3) credentials in argv via `$(…)` are visible in /proc — declined again: only local users can read /proc, accepted in README; (4) a rollback could delete a version dir in use (fixed: an existing version dir is reused, never replaced, and only a dir the updater created is removed); (5) leak check counted unrelated segments (fixed: only segments created by the test's own x11vnc). bench/handoff/run.sh: 9 checks pass.

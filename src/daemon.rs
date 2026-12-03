@@ -517,84 +517,128 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     reply(res)
 }
 
+/// Nand's tabs during a handoff: the handoff tab, tabs he opens himself, and what they open.
+struct Front {
+    family: Vec<String>,
+    /// The one of his he was last on; it comes back when another agent takes the screen.
+    last: String,
+    known: std::collections::HashSet<String>,
+}
+
+impl Front {
+    fn opened_by_his(&self, opener: &Value) -> bool {
+        opener.as_str().is_some_and(|o| self.family.iter().any(|f| f == o))
+    }
+
+    fn back(&self) -> String {
+        if self.family.contains(&self.last) { self.last.clone() } else { self.family.last().cloned().unwrap_or_default() }
+    }
+}
+
 /// While handoff `id` is pending, keeps Nand's tabs in front of tabs other agents open or select
-/// (his view is the whole screen). His tabs: the handoff tab, tabs he opens himself (ctrl+T starts
-/// on the new-tab page; agents' tabs start on about:blank or a URL), and every tab or popup those
-/// opened. A new tab is classified from Chrome's `targetCreated` event (its first URL and opener)
-/// and an agent's is answered at once; every 0.3 s, if none of his tabs is in front (visible and
-/// holding the keyboard), the one he was last on comes back.
-async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, mut known: std::collections::HashSet<String>) {
+/// (his view is the whole screen). Two loops share his tabs: one answers Chrome's `targetCreated`
+/// events at once (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL),
+/// one checks every 0.3 s that one of his tabs is in front (visible and holding the keyboard) and
+/// cancels the handoff when his last tab is closed.
+async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, known: std::collections::HashSet<String>) {
+    let front = Arc::new(StdMutex::new(Front { family: vec![target.clone()], last: target, known }));
     let mut events = cdp.events();
     let _ = cdp.call("Target.setDiscoverTargets", json!({ "discover": true }), None).await;
-    let mut family = vec![target.clone()];
-    let mut last = target;
-    let mut tick = tokio::time::interval(Duration::from_millis(300));
-    loop {
-        let mut intruder = false;
-        let mut sweep = false;
-        tokio::select! {
-            ev = events.recv() => match ev {
-                Ok(v) if v["method"] == "Target.targetCreated" && v["params"]["targetInfo"]["type"] == "page" => {
-                    let info = &v["params"]["targetInfo"];
-                    let tid = info["targetId"].as_str().unwrap_or_default().to_string();
-                    if known.insert(tid.clone()) {
-                        let his = info["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o))
-                            || matches!(info["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"));
-                        if his {
-                            // ctrl+T puts the keyboard in the address bar, so the new page never
-                            // reports focus: it's the one he's on until another of his has the keyboard.
-                            family.push(tid.clone());
-                            last = tid;
-                        } else {
-                            intruder = true;
-                        }
-                    }
-                }
+    let (f, c) = (front.clone(), cdp.clone());
+    let on_events = async move {
+        loop {
+            let v = match events.recv().await {
+                Ok(v) => v,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                _ => continue,
-            },
-            _ = tick.tick() => sweep = true,
+                Err(_) => continue,
+            };
+            let info = &v["params"]["targetInfo"];
+            if v["method"] != "Target.targetCreated" || info["type"] != "page" {
+                continue;
+            }
+            let tid = info["targetId"].as_str().unwrap_or_default().to_string();
+            let back = {
+                let mut f = f.lock().unwrap();
+                if !f.known.insert(tid.clone()) {
+                    continue;
+                }
+                if f.opened_by_his(&info["openerId"]) || matches!(info["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/")) {
+                    // ctrl+T puts the keyboard in the address bar, so the new page never reports
+                    // focus: it's the one he's on until another of his has the keyboard.
+                    f.family.push(tid.clone());
+                    f.last = tid;
+                    continue;
+                }
+                f.back()
+            };
+            let _ = c.call("Target.activateTarget", json!({ "targetId": back }), None).await;
         }
-        let Some(s) = existing(&app, &profile) else { return };
-        let pending = s.lock().await.as_ref().and_then(|l| l.handoff.as_ref()).is_some_and(|h| h.id == id && state_name(h) == "pending");
-        if !pending {
-            return;
-        }
-        if sweep {
-            let Ok(pages) = cdp.pages().await else { return };
-            // Tabs the event stream missed (it can lag) are treated like any unknown tab.
-            for p in &pages {
-                if let Some(tid) = p["targetId"].as_str() {
-                    if known.insert(tid.to_string()) && !p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o)) {
+    };
+    let (f, c) = (front, cdp);
+    let sweep = async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(300));
+        loop {
+            tick.tick().await;
+            let Ok(pages) = c.pages().await else { return };
+            let (family, mut intruder) = {
+                let mut f = f.lock().unwrap();
+                let mut intruder = false;
+                // Tabs the event stream missed (it can lag) count as another agent's.
+                for p in &pages {
+                    let tid = p["targetId"].as_str().unwrap_or_default().to_string();
+                    let his = f.opened_by_his(&p["openerId"]);
+                    if f.known.insert(tid.clone()) && !his {
                         intruder = true;
-                    } else if p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o)) && !family.iter().any(|f| f == tid) {
-                        family.push(tid.to_string());
+                    } else if his && !f.family.contains(&tid) {
+                        f.family.push(tid);
                     }
                 }
-            }
-            family.retain(|f| pages.iter().any(|p| p["targetId"] == f.as_str()));
+                f.family.retain(|t| pages.iter().any(|p| p["targetId"] == t.as_str()));
+                (f.family.clone(), intruder)
+            };
             if family.is_empty() {
-                return;
+                return; // his last tab closed: the handoff ends below
             }
             if !intruder {
                 // Visible isn't enough: another window can be visible beside his and hold the keyboard.
-                let front = "document.visibilityState === 'visible' && document.hasFocus()";
-                let mut visible = None;
-                for f in &family {
-                    if cdp.eval(f, front, Duration::from_millis(500)).await.is_ok_and(|v| v == true) {
-                        visible = Some(f.clone());
-                        break;
-                    }
-                }
-                match visible {
-                    Some(v) => last = v,
+                let expr = "document.visibilityState === 'visible' && document.hasFocus()";
+                let checks = family.iter().map(|t| c.eval(t, expr, Duration::from_millis(300)));
+                let fronts = futures_util::future::join_all(checks).await;
+                match family.iter().zip(fronts).find(|(_, r)| r.as_ref().is_ok_and(|v| *v == true)) {
+                    Some((t, _)) => f.lock().unwrap().last = t.clone(),
                     None => intruder = true,
                 }
             }
+            if intruder {
+                let back = f.lock().unwrap().back();
+                let _ = c.call("Target.activateTarget", json!({ "targetId": back }), None).await;
+            }
         }
-        if intruder {
-            let back = if family.contains(&last) { last.clone() } else { family.last().cloned().unwrap_or_default() };
-            let _ = cdp.call("Target.activateTarget", json!({ "targetId": back }), None).await;
+    };
+    let still_pending = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            let Some(s) = existing(&app, &profile) else { return };
+            if !s.lock().await.as_ref().and_then(|l| l.handoff.as_ref()).is_some_and(|h| h.id == id && state_name(h) == "pending") {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        _ = on_events => {}
+        _ = still_pending => return,
+        _ = sweep => {
+            // Every tab of his is gone: nothing left for Nand to do, and the screen shows others' tabs.
+            if let Some(s) = existing(&app, &profile) {
+                let mut g = s.lock().await;
+                if let Some(live) = g.as_mut() {
+                    if let Some(h) = live.handoff.as_mut().filter(|h| h.id == id && state_name(h) == "pending") {
+                        h.state = HandoffState::Cancelled;
+                        app.tokens.lock().unwrap().remove(&h.token);
+                        live.browser.stop_vnc();
+                    }
+                }
+            }
         }
     }
 }
