@@ -20,9 +20,24 @@ Raw rows: `results/runs.jsonl`. Rerun: `RUNS=3 ./matrix.sh`.
 - Persistent profile: second and third visits to CF antibot loaded at the first poll (≤ 2.1 s); no challenge.
 
 ## What decides Turnstile here
-1. **The CDP `Runtime.enable` leak.** Vanilla Playwright fails even on real headful Chrome. Patchright and nodriver (no `Runtime.enable`) pass. This is the main switch.
-2. **Headless.** Patchright/nodriver fail headless: the UA and client hints say `HeadlessChrome`. Headful on Xvfb passes.
-3. Not needed on these sites: a GPU (headful Chrome on Xvfb exposes *no* WebGL and still passes), `nl-NL` languages, aged profiles.
+Follow-up A/B tests (2 runs × both CF pages each, real Chrome 158 headful on Xvfb) corrected the first reading. The `Runtime.enable` leak is **not** what blocks these pages:
+
+| Setup | TZ=Europe/Amsterdam | TZ=UTC |
+|---|---|---|
+| Patchright launch (Node) | pass | **challenge** |
+| Patchright attached to Chrome we launched | pass | **challenge** |
+| Stagehand v4.5 (sends `Runtime.enable`) | pass | challenge |
+| Vercel agent-browser 0.45 (Rust, sends `Runtime.enable`) attached to our Chrome | pass | – |
+| Stock Playwright, default flags | challenge | – |
+| Stock Playwright, `--enable-automation` dropped only | challenge | – |
+| Stock Playwright, `--enable-automation` dropped + `AutomationControlled` disabled | pass | – |
+
+1. **Timezone must match the IP** (NL home IP → Europe/Amsterdam). The server's UTC fails.
+2. **No automation flags**: no `--enable-automation`, `--disable-blink-features=AutomationControlled` (so `navigator.webdriver` is false).
+3. **Headful.** Headless fails even with the above (`HeadlessChrome` in UA and client hints).
+4. Not needed on these sites: a GPU (headful Chrome on Xvfb exposes *no* WebGL and still passes), `nl-NL` languages, aged profiles, avoiding `Runtime.enable`.
+
+So whoever launches Chrome decides the outcome; any CDP client can drive it afterwards.
 - Camoufox (Firefox, C++-level spoofing) passes everything, headless too, but it fakes the GPU ("Apple M1" on Linux) and is beta.
 
 ## Real GPU (optional)
