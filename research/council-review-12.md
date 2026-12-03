@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Opus 8: the relay accepted any path, `Origin` and `Host`, so a web page (or DNS rebinding) reaching 127.0.0.1 could get browser-level CDP on profile `default`; Chrome's own port refuses those. Fixed in eb71186: the relay checks the secret path, refuses any `Origin`, and requires a local `Host`; unit test plus a harness check (101/403/403/403).
