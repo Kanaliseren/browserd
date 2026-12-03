@@ -19,3 +19,4 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 ## Results
 Opus 9.5: if `bx bench --list` failed (a broken case file), `set -e` exited before `reject`, leaving the new Chrome dir behind as "already installed" (fixed: `|| reject`).
+Sol 9: a sign-in popup the agent's tab had opened was hidden at handoff (activateTarget raised the opener; keep_front then held it). Fixed: the handoff family starts as the tab plus its popups (by openerId); if one of them is in front it stays, else the opener and then its popups are raised. Harness: "agent's popup stays in front at handoff" and "agent tab -> the popup" (the old code fails the first); 16/16.

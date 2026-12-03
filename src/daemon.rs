@@ -490,11 +490,16 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             // A fresh x11vnc, so no viewer of an earlier handoff stays connected to this screen.
             live.browser.stop_vnc();
         }
-        // The agent's tab goes to the front, so Nand sees the right page. A repeat call leaves the
-        // screen alone: Nand may be in a popup of that tab by now.
-        if let (Some(id), false) = (&target, repeat) {
-            live.browser.cdp.call("Target.activateTarget", json!({ "targetId": id }), None).await?;
-        }
+        // The agent's tab (or a sign-in popup it opened) goes to the front, so Nand sees the right
+        // page. A repeat call leaves the screen alone: Nand may be in a popup of that tab by now.
+        let start = match (&target, repeat) {
+            (Some(t), false) => {
+                let family = lineage(&pages, t);
+                let first = bring_front(&live.browser.cdp, &family).await?;
+                Some((family, first))
+            }
+            _ => None,
+        };
         live.browser.vnc_socket(&run_dir).await?;
         // Recorded only once the screen is ready, so a failed setup never blocks other handoffs.
         if repeat {
@@ -509,9 +514,10 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             let t = hex(24);
             app.tokens.lock().unwrap().insert(t.clone(), r.profile.clone());
             let id = hex(4); // the agent's handle; independent of the secret link token
-            if let Some(t) = &target {
+            if let Some((family, last)) = start {
                 let known = pages.iter().filter_map(|p| p["targetId"].as_str().map(String::from)).collect();
-                tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), t.clone(), live.browser.cdp.clone(), known));
+                let front = Front { family, last, known };
+                tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), front, live.browser.cdp.clone()));
             }
             live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending });
         }
@@ -520,6 +526,39 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
     })
     .await;
     reply(res)
+}
+
+/// The handoff tab and the popups it opened (and theirs).
+fn lineage(pages: &[Value], root: &str) -> Vec<String> {
+    let mut family = vec![root.to_string()];
+    loop {
+        let more: Vec<String> = pages
+            .iter()
+            .filter(|p| p["openerId"].as_str().is_some_and(|o| family.iter().any(|f| f == o)))
+            .filter_map(|p| p["targetId"].as_str().map(String::from))
+            .filter(|t| !family.contains(t))
+            .collect();
+        if more.is_empty() {
+            return family;
+        }
+        family.extend(more);
+    }
+}
+
+const IN_FRONT: &str = "document.visibilityState === 'visible' && document.hasFocus()";
+
+/// Leaves the screen alone if one of `family` is already in front (an agent's sign-in popup must
+/// stay above its opener); otherwise raises the tab, then its popups above it. Returns the one
+/// Nand starts on.
+async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String]) -> Result<String> {
+    let fronts = futures_util::future::join_all(family.iter().map(|t| cdp.eval(t, IN_FRONT, Duration::from_millis(300)))).await;
+    if let Some((t, _)) = family.iter().zip(&fronts).find(|(_, r)| r.as_ref().is_ok_and(|v| *v == true)) {
+        return Ok(t.clone());
+    }
+    for t in family {
+        cdp.call("Target.activateTarget", json!({ "targetId": t }), None).await?;
+    }
+    Ok(family.last().cloned().unwrap_or_default())
 }
 
 /// Nand's tabs during a handoff: the handoff tab, tabs he opens himself, and what they open.
@@ -545,8 +584,8 @@ impl Front {
 /// events at once (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL),
 /// one checks every 0.15 s that one of his tabs is in front (visible and holding the keyboard) and
 /// cancels the handoff when his last tab is closed.
-async fn keep_front(app: App, profile: String, id: String, target: String, cdp: Arc<crate::cdp::Cdp>, known: std::collections::HashSet<String>) {
-    let front = Arc::new(StdMutex::new(Front { family: vec![target.clone()], last: target, known }));
+async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Arc<crate::cdp::Cdp>) {
+    let front = Arc::new(StdMutex::new(front));
     let mut events = cdp.events();
     let _ = cdp.call("Target.setDiscoverTargets", json!({ "discover": true }), None).await;
     let (f, c) = (front.clone(), cdp.clone());
@@ -607,8 +646,7 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
             }
             if !intruder {
                 // Visible isn't enough: another window can be visible beside his and hold the keyboard.
-                let expr = "document.visibilityState === 'visible' && document.hasFocus()";
-                let checks = family.iter().map(|t| c.eval(t, expr, Duration::from_millis(300)));
+                let checks = family.iter().map(|t| c.eval(t, IN_FRONT, Duration::from_millis(300)));
                 let fronts = futures_util::future::join_all(checks).await;
                 match family.iter().zip(fronts).find(|(_, r)| r.as_ref().is_ok_and(|v| *v == true)) {
                     Some((t, _)) => f.lock().unwrap().last = t.clone(),
