@@ -542,7 +542,10 @@ async fn keep_front(app: App, profile: String, id: String, target: String, cdp: 
                 || matches!(p["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"));
             if known.insert(tid.to_string()) {
                 if his {
+                    // ctrl+T puts the keyboard in the address bar, so the new page never reports
+                    // focus: count it as the one he's on until another of his tabs has the keyboard.
                     family.push(tid.to_string());
+                    last = tid.to_string();
                 } else {
                     intruder = true;
                 }

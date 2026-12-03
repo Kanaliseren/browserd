@@ -8,6 +8,8 @@ Read README.md first. Rust (edition 2024, `~/.cargo/bin`), one binary `bx`.
 3. Fix in `src/browser.rs` (flags, env, prefs, detector). Use `bench/probe/` only to compare engines on the one failing site; never run probes against signed-in profiles.
 4. `cargo install --path . --root ~/.local`, then `bx bench --fresh` (3 runs) must pass: fresh cases launch from the new binary. Signed-in cases run in the service, which still has the old code: restart it (`systemctl --user restart browserd`, only after checking `bx list`, since it closes every agent's browser), then `bx bench` (all cases) must pass. Note the finding in bench/RESULTS.md and commit case + fix.
 
+Changing handoffs or `keep_front` (src/daemon.rs): `cargo build --release && bench/handoff/run.sh` must pass (real keypresses through x11vnc plus other agents' tabs, on a sandbox service).
+
 ## Rules
 - Launch decides detection: keep headful, no `--enable-automation`, `AutomationControlled` disabled, `TZ` matching the exit IP. Change any of these only with a bench result.
 - Never kill Chrome with a signal while it holds a profile; use `bx stop` (graceful `Browser.close` flushes cookies). Kill processes by pid, never `pkill -f`.

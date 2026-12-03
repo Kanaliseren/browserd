@@ -17,3 +17,6 @@ Round 7 findings and fixes: "Results" in research/council-review-7.md. Verify th
 
 
 
+
+## Results
+Opus 7.5: bf6a9b3's focus check pulled away a tab Nand opens with ctrl+T (the address bar holds the keyboard, so the page never reports focus); missed because CDP-created tabs get page focus. Fixed: a new tab of his becomes his current one. Regression test with real keypresses over x11vnc: bench/handoff/run.sh (5 scenarios, all pass; the previous build fails the ctrl+T one). Skill: subagent also returns the profile.
