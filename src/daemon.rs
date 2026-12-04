@@ -592,6 +592,13 @@ impl Front {
             || matches!(page["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"))
     }
 
+    /// A new tab of his becomes the one he's on: ctrl+T puts the keyboard in the address bar, so
+    /// the page never reports focus until another of his has it.
+    fn adopt(&mut self, tid: String) {
+        self.family.push(tid.clone());
+        self.last = tid;
+    }
+
     fn back(&self) -> String {
         if self.family.contains(&self.last) { self.last.clone() } else { self.family.last().cloned().unwrap_or_default() }
     }
@@ -627,10 +634,7 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                     continue;
                 }
                 if f.is_his(info) {
-                    // ctrl+T puts the keyboard in the address bar, so the new page never reports
-                    // focus: it's the one he's on until another of his has the keyboard.
-                    f.family.push(tid.clone());
-                    f.last = tid;
+                    f.adopt(tid);
                     continue;
                 }
                 f.back()
@@ -660,7 +664,7 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                     // `lineage` (an agent's new-tab link stays out).
                     if f.known.insert(tid.clone()) {
                         if f.is_his(p) {
-                            f.family.push(tid);
+                            f.adopt(tid);
                         } else {
                             intruder = true;
                         }

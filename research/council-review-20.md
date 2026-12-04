@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Opus 9.5: round 19 holds (harness 19/19 twice). Cheap fix applied: a ctrl+T tab the sweep adopted first never became `last`, so Nand was pulled back from it; event handler and sweep now share `Front::adopt` (family + last).
