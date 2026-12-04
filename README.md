@@ -11,6 +11,8 @@ curl -fsSL https://github.com/Kanaliseren/browserd/releases/latest/download/inst
 ```
 It installs the apt packages it needs (Xvfb, x11vnc, noVNC, Chrome's libraries; asks for sudo once), Google Chrome under `~/.local/opt`, agent-browser, `bx` in `~/.local/bin`, the skill, and user services. It ends with the one-time Tailscale step for live views.
 
+Several users on one server: each installs their own (one browserd can't share profiles between people). A later install needs no sudo for packages the first one installed, picks the next free live-view ports, and prints its own `tailscale serve` line for someone with sudo to run. Each sets `BX_LIVE_USER` to their own tailnet login; otherwise live views only open for the machine's owner.
+
 Updates: a daily timer runs `bx update`, which installs the latest release when no browser is open (it restarts the service). Run `bx update` yourself any time. Chrome updates weekly, after the new build passes the bench.
 
 ## Why it passes bot checks
