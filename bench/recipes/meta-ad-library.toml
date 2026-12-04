@@ -3,7 +3,7 @@ params = { query = "nike", country = "NL" }
 
 [[step]]
 what = "search results: active ads of all types for the keyword in the country"
-ab = ["open", "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country={{country}}&q={{query}}&search_type=keyword_unordered&media_type=all"]
+ab = ["open", "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country={{country}}&q={{query:url}}&search_type=keyword_unordered&media_type=all"]
 
 [[step]]
 what = "the first ad cards have loaded"
@@ -45,13 +45,20 @@ js = '''
 '''
 
 [extract.more]
-# Remember the count, scroll, wait until it grows (loads take 1-3 s).
-ab = [
-  ["eval", "window.bxCount = document.body.innerText.split('Library ID:').length"],
-  ["scroll", "down", "20000"],
-  ["wait", "--fn", "document.body.innerText.split('Library ID:').length > window.bxCount", "--timeout", "8000"],
-]
 rounds = 300
+
+[[extract.more.step]]
+what = "remember how many ads are on the page"
+ab = ["eval", "window.bxCount = document.body.innerText.split('Library ID:').length"]
+
+[[extract.more.step]]
+what = "scroll to load the next ads"
+ab = ["scroll", "down", "20000"]
+
+[[extract.more.step]]
+what = "wait until more ads show (loads take 1-3 s; times out at the end of the list)"
+ab = ["wait", "--fn", "document.body.innerText.split('Library ID:').length > window.bxCount", "--timeout", "8000"]
+optional = true
 
 [extract.schema]
 type = "object"

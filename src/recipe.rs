@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 struct Recipe {
     /// What the recipe does, so an agent can tell whether it fits a task.
     about: String,
-    /// `{{name}}` placeholders in steps and `js`, with their defaults.
+    /// `{{name}}` placeholders in steps and `js`, with their defaults. `{{name:url}}` is the value
+    /// percent-encoded (inside a URL), `{{name:js}}` a JS string literal (inside `js`).
     #[serde(default)]
     params: BTreeMap<String, String>,
     #[serde(default, rename = "step")]
@@ -32,6 +33,10 @@ struct Step {
     what: String,
     /// agent-browser arguments, as after `bx ab -s <session> --`.
     ab: Vec<String>,
+    /// A step that may not apply (a cookie banner, a "Show more" button that comes and goes, a
+    /// wait that times out at a list's end): its failure is skipped. Any other failure ends the run.
+    #[serde(default)]
+    optional: bool,
 }
 
 #[derive(Deserialize)]
@@ -50,9 +55,9 @@ struct Extract {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct More {
-    /// agent-browser commands for one round, e.g. `[["scroll", "down", "20000"], ["wait", "2000"]]`.
-    /// A command that fails is skipped for that round.
-    ab: Vec<Vec<String>>,
+    /// The steps of one round (scroll, click "Show more", next page).
+    #[serde(rename = "step")]
+    steps: Vec<Step>,
     #[serde(default = "More::default_rounds")]
     rounds: u32,
 }
@@ -93,15 +98,29 @@ fn load(path: &Path) -> Result<Recipe> {
     toml::from_str(&text).with_context(|| format!("{} is not a valid recipe", path.display()))
 }
 
-/// Replaces `{{name}}` with the param's value. `{{…}}` that isn't a plain name (JS) stays as it is.
+/// Replaces `{{name}}`, `{{name:url}}` and `{{name:js}}` with the param's value, as it is,
+/// percent-encoded or as a JS string. `{{…}}` that isn't one of those (JS) stays as it is.
 fn fill(s: &str, params: &BTreeMap<String, String>) -> Result<String> {
     let (mut out, mut rest) = (String::new(), s);
     while let Some(i) = rest.find("{{") {
         out.push_str(&rest[..i]);
         let after = &rest[i + 2..];
-        match after.find("}}").map(|j| (&after[..j], j)) {
-            Some((name, j)) if !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') => {
-                out.push_str(params.get(name).with_context(|| format!("unknown param {{{{{name}}}}}: declare it under `params`"))?);
+        let placeholder = after.find("}}").and_then(|j| {
+            let (name, enc) = after[..j].split_once(':').unwrap_or((&after[..j], ""));
+            let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            (plain && ["", "url", "js"].contains(&enc)).then_some((name, enc, j))
+        });
+        match placeholder {
+            Some((name, enc, j)) => {
+                let v = params.get(name).with_context(|| format!("unknown param {{{{{name}}}}}: declare it under `params`"))?;
+                match enc {
+                    "url" => v.bytes().for_each(|b| match b {
+                        b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => out.push(b as char),
+                        _ => out.push_str(&format!("%{b:02X}")),
+                    }),
+                    "js" => out.push_str(&Value::from(v.as_str()).to_string()),
+                    _ => out.push_str(v),
+                }
                 rest = &after[j + 2..];
             }
             _ => {
@@ -134,7 +153,7 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         params.insert(k.into(), v.into());
     }
     // Everything is checked before the browser is touched, so a typo never leaves a half-run page.
-    // Checked after filling, so a param's value can't add an option either. bx's messages show the
+    // Checked after filling, so a param's value can't add an option bx owns. bx's messages show the
     // template (what to fix in the file); agent-browser's own error follows as it gave it.
     let render = |args: &[String], at: &str| -> Result<(String, Vec<String>)> {
         let filled = args.iter().map(|a| fill(a, &params)).collect::<Result<Vec<_>>>()?;
@@ -142,13 +161,15 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         Ok((args.join(" "), filled))
     };
     let steps = recipe.steps.iter().enumerate().map(|(i, s)| render(&s.ab, &format!("step {}", i + 1))).collect::<Result<Vec<_>>>()?;
+    let more_steps = |m: &More| m.steps.iter().enumerate().map(|(i, s)| render(&s.ab, &format!("extract.more step {}", i + 1))).collect::<Result<Vec<_>>>();
     let extract = match &recipe.extract {
         Some(x) => {
             let more = match &x.more {
-                Some(m) => Some((m.ab.iter().map(|a| render(a, "extract.more")).collect::<Result<Vec<_>>>()?, m.rounds)),
+                Some(m) => Some((more_steps(m)?, m)),
                 None => None,
             };
-            let schema = jsonschema::options().should_validate_formats(true).build(&x.schema).map_err(|e| anyhow::anyhow!("extract.schema is not a valid JSON Schema: {e}"))?;
+            // Strict: a typo'd format would otherwise check nothing, silently.
+            let schema = jsonschema::options().should_validate_formats(true).should_ignore_unknown_formats(false).build(&x.schema).map_err(|e| anyhow::anyhow!("extract.schema is not a valid JSON Schema: {e}"))?;
             Some((fill(&x.js, &params)?, schema, more))
         }
         None => None,
@@ -172,7 +193,9 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
     };
 
     for (i, (step, (template, args))) in recipe.steps.iter().zip(&steps).enumerate() {
-        if let Err(e) = ab(args).await {
+        if let Err(e) = ab(args).await
+            && !step.optional
+        {
             bail!("step {} of {} (\"{}\") failed: `{template}`: {e:#}\n{}", i + 1, steps.len(), step.what, repair(&format!("step {}", i + 1)));
         }
     }
@@ -185,19 +208,21 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
     let (mut round, mut idle, mut skipped) = (0, 0, None);
     let stopped = loop {
         let got = ab(&eval).await.map_err(|e| anyhow::anyhow!("extract failed: {e:#}\n{}", repair("extract.js")))?;
+        // Errors name shapes and paths, never values: pages can be signed-in, and errors end up in logs.
         let Value::Array(batch) = got["result"].clone() else {
-            bail!("extract.js must evaluate to an array of objects, got {}\n{}", short(&got["result"]), repair("extract.js"));
+            bail!("extract.js must evaluate to an array of objects, got {}\n{}", kind(&got["result"]), repair("extract.js"));
         };
         let before = items.len();
-        for item in batch {
+        for (n, item) in batch.into_iter().enumerate() {
             // Every read is checked, repeats too: a card that reads differently later is a bug as well.
-            anyhow::ensure!(item.is_object(), "extract.js must return objects, got {}\n{}", short(&item), repair("extract.js"));
-            let errors: Vec<String> = schema.iter_errors(&item).take(5).map(|e| format!("{}: {e}", e.instance_path())).collect();
+            anyhow::ensure!(item.is_object(), "extract.js must return objects, got {} at index {n}\n{}", kind(&item), repair("extract.js"));
+            let errors: Vec<String> = schema.iter_errors(&item).take(5).map(|e| format!("{} fails {}", e.instance_path(), e.schema_path())).collect();
             if !errors.is_empty() {
-                bail!("an item doesn't match extract.schema:\n  {}\nitem: {}\n{}", errors.join("\n  "), short(&item), repair("extract.js (or the schema, if the data really changed shape)"));
+                let fields: Vec<&String> = item.as_object().map(|o| o.keys().collect()).unwrap_or_default();
+                bail!("item {n} doesn't match extract.schema:\n  {}\nits fields: {fields:?}\n{}", errors.join("\n  "), repair("extract.js (or the schema, if the data really changed shape)"));
             }
             let id = match &key {
-                Some(k) => item.get(k).filter(|v| !v.is_null()).map(Value::to_string).with_context(|| format!("an item has no `{k}` (extract.key): {}\n{}", short(&item), repair("extract.js")))?,
+                Some(k) => item.get(k).filter(|v| !v.is_null()).map(Value::to_string).with_context(|| format!("item {n} has no `{k}` (extract.key)\n{}", repair("extract.js")))?,
                 None => item.to_string(),
             };
             if seen.insert(id) && limit.is_none_or(|l| items.len() < l) {
@@ -210,23 +235,29 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         if limit.is_some_and(|l| items.len() >= l) {
             break "limit".to_string();
         }
-        let Some((more_steps, rounds)) = &more else { break "done".into() };
+        let Some((more_steps, m)) = &more else { break "done".into() };
+        let rounds = m.rounds;
         // Content loads after the scroll or click; two rounds in a row with nothing new is the end.
+        // A skip only explains the end if it happened in those last rounds.
         idle = if items.len() == before { idle + 1 } else { 0 };
+        if idle == 0 {
+            skipped = None;
+        }
         if idle == 2 {
             break match &skipped {
                 Some(e) => format!("no new items (last skipped extract.more step: {e})"),
                 None => "no new items".into(),
             };
         }
-        if round == *rounds {
+        if round == rounds {
             break format!("rounds ({rounds})");
         }
         round += 1;
-        // A step that doesn't apply this round (a "Load more" button that only shows now and then,
-        // a next-page link gone at the end) is skipped; rounds that add nothing end the loop.
-        for (template, args) in more_steps {
+        for (i, (step, (template, args))) in m.steps.iter().zip(more_steps).enumerate() {
             if let Err(e) = ab(args).await {
+                if !step.optional {
+                    bail!("extract.more step {} (\"{}\") failed in round {round}: `{template}`: {e:#}\n{}", i + 1, step.what, repair(&format!("extract.more step {}", i + 1)));
+                }
                 skipped = Some(format!("`{template}`: {e:#}"));
             }
         }
@@ -234,8 +265,29 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
     Ok(json!({ "recipe": name, "count": items.len(), "rounds": round, "stopped": stopped, "items": items }))
 }
 
-/// A value for an error message, cut to a readable length.
-fn short(v: &Value) -> String {
-    let s = v.to_string();
-    if s.chars().count() > 400 { format!("{}…", s.chars().take(400).collect::<String>()) } else { s }
+/// A value's JSON type, for error messages that must not show the value.
+fn kind(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "a boolean",
+        Value::Number(_) => "a number",
+        Value::String(_) => "a string",
+        Value::Array(_) => "an array",
+        Value::Object(_) => "an object",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_fill_raw_url_encoded_or_as_js_strings() {
+        let p = BTreeMap::from([("q".to_string(), "H&M \"C++\"".to_string())]);
+        assert_eq!(fill("{{q}}", &p).unwrap(), "H&M \"C++\"");
+        assert_eq!(fill("?q={{q:url}}&x=1", &p).unwrap(), "?q=H%26M%20%22C%2B%2B%22&x=1");
+        assert_eq!(fill("f({{q:js}})", &p).unwrap(), r#"f("H&M \"C++\"")"#);
+        assert_eq!(fill("{{ js }} {{q:sql}}", &p).unwrap(), "{{ js }} {{q:sql}}");
+        assert!(fill("{{nope}}", &p).is_err());
+    }
 }

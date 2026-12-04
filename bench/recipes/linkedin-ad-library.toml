@@ -7,7 +7,7 @@ ab = ["open", "https://www.linkedin.com/ad-library"]
 
 [[step]]
 what = "type the query into the 'Search by a word or phrase' box"
-ab = ["type", "input[aria-label='Search by a word or phrase']", "{{query}}"]
+ab = ["type", "input[aria-label='Search by a word or phrase']", "--", "{{query}}"]
 
 [[step]]
 what = "a key press enables the Search button (typing alone doesn't)"
@@ -38,15 +38,25 @@ js = '''
 '''
 
 [extract.more]
-# Remember the count, load more, wait until it grows (loads take 1-3 s). Now and then a "Show more"
-# button replaces scroll loading for one page; the click is skipped while it isn't there.
-ab = [
-  ["eval", "window.bxCount = document.querySelectorAll('li.search-result-item').length"],
-  ["click", "button.infinite-scroller__show-more-button--visible"],
-  ["scroll", "down", "20000"],
-  ["wait", "--fn", "document.querySelectorAll('li.search-result-item').length > window.bxCount", "--timeout", "8000"],
-]
 rounds = 300
+
+[[extract.more.step]]
+what = "remember how many ads are on the page"
+ab = ["eval", "window.bxCount = document.querySelectorAll('li.search-result-item').length"]
+
+[[extract.more.step]]
+what = "the 'Show more' button that now and then replaces scroll loading for a page"
+ab = ["click", "button.infinite-scroller__show-more-button--visible"]
+optional = true
+
+[[extract.more.step]]
+what = "scroll to load the next ads"
+ab = ["scroll", "down", "20000"]
+
+[[extract.more.step]]
+what = "wait until more ads show (loads take 1-3 s; times out at the end of the list)"
+ab = ["wait", "--fn", "document.querySelectorAll('li.search-result-item').length > window.bxCount", "--timeout", "8000"]
+optional = true
 
 [extract.schema]
 type = "object"
