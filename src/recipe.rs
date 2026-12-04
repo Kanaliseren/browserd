@@ -134,8 +134,8 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         params.insert(k.into(), v.into());
     }
     // Everything is checked before the browser is touched, so a typo never leaves a half-run page.
-    // Checked after filling, so a param's value can't add an option either. Messages show the
-    // template, never a filled-in value (a param may be a secret).
+    // Checked after filling, so a param's value can't add an option either. bx's messages show the
+    // template (what to fix in the file); agent-browser's own error follows as it gave it.
     let render = |args: &[String], at: &str| -> Result<(String, Vec<String>)> {
         let filled = args.iter().map(|a| fill(a, &params)).collect::<Result<Vec<_>>>()?;
         check_args(&filled, at)?;
