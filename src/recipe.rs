@@ -108,7 +108,9 @@ fn fill(s: &str, params: &BTreeMap<String, String>) -> Result<String> {
         let placeholder = after.find("}}").and_then(|j| {
             let (name, enc) = after[..j].split_once(':').unwrap_or((&after[..j], ""));
             let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            (plain && (["", "url", "js"].contains(&enc) || params.contains_key(name))).then_some((name, enc, j))
+            // `{{name:word}}` with an unknown word is a typo; anything else (`{{q: 0}}`) is JS.
+            let word = enc.chars().all(|c| c.is_ascii_lowercase());
+            (plain && word && (["", "url", "js"].contains(&enc) || params.contains_key(name))).then_some((name, enc, j))
         });
         match placeholder {
             Some((name, enc, j)) => {
@@ -172,9 +174,12 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
                 None => None,
             };
             // Strict: a typo'd format would otherwise check nothing, silently.
-            let schema = jsonschema::options().should_validate_formats(true).should_ignore_unknown_formats(false).build(&x.schema).map_err(|e| match e.to_string() {
-                m if m.contains("Unknown format") => anyhow::anyhow!("extract.schema: {}: bx doesn't check that format; drop or change `format`", m.split(". ").next().unwrap_or(&m)),
-                m => anyhow::anyhow!("extract.schema is not a valid JSON Schema: {m}"),
+            let schema = jsonschema::options().should_validate_formats(true).should_ignore_unknown_formats(false).build(&x.schema).map_err(|e| {
+                let m = e.to_string();
+                match m.strip_prefix("Unknown format: '").and_then(|r| r.split_once("'. ")) {
+                    Some((format, _)) => anyhow::anyhow!("extract.schema: format {format:?} isn't one bx checks; drop or change `format`"),
+                    None => anyhow::anyhow!("extract.schema is not a valid JSON Schema: {m}"),
+                }
             })?;
             Some((fill(&x.js, &params)?, schema, more))
         }
@@ -304,5 +309,6 @@ mod tests {
         assert_eq!(fill("{{ js }} {{x:sql}}", &p).unwrap(), "{{ js }} {{x:sql}}");
         assert!(fill("{{nope}}", &p).is_err());
         assert!(fill("{{q:ulr}}", &p).is_err());
+        assert_eq!(fill("if (x) {{q: 0}}", &p).unwrap(), "if (x) {{q: 0}}");
     }
 }
