@@ -1,0 +1,4 @@
+# A former DataDome researcher's open detector; its JSON names the signal that gave us away.
+url = "https://deviceandbrowserinfo.com/are_you_a_bot"
+pass_js = "/\"isBot\": *false/.test(document.body.innerText)"
+note = "Fingerprint test: CDP and timing leaks"

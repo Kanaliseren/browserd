@@ -11,7 +11,7 @@ Read README.md first. Rust (edition 2024, `~/.cargo/bin`), one binary `bx`.
 Changing handoffs, the live view or the relay's live-view rule (src/daemon.rs, src/relay.rs, assets/live.html): `bench/handoff/run.sh` (it builds first) must pass (real keypresses through x11vnc plus other agents' tabs, on a sandbox service).
 
 ## Rules
-- Launch decides detection: keep headful, no `--enable-automation`, `AutomationControlled` disabled, `TZ` matching the exit IP. Change any of these only with a bench result.
+- Launch decides detection: keep headful, no `--enable-automation`, `AutomationControlled` disabled, `TZ` matching the exit IP, and agents' `Runtime.enable` answered by the relay, never sent to Chrome. Change any of these only with a bench result.
 - Never kill Chrome with a signal while it holds a profile; use `bx stop` (graceful `Browser.close` flushes cookies). Kill processes by pid, never `pkill -f`.
 - No paid proxies without the maintainer's OK.
 - Never print or commit secrets, profiles or screenshots of signed-in pages.

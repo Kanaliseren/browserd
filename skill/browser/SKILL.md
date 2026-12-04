@@ -26,6 +26,7 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 - Profile `default` is your user's identity, shared by all agents, and keeps their sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
 - Each of your tabs opens in a window of its own, so it renders even while other windows cover it. For pixels use `bx shot -s <name> /tmp/<name>-1.png` (a new file each time, owner-only). Never run `tab keep live`: it makes your tab claim focus and breaks your user's handoffs.
+- `console`, `errors` and `eval` after `frame` don't work here (bx hides them from bot checks). Read an iframe with `eval` from the page (`document.querySelector('iframe').contentDocument…`, same-origin only) or `snapshot`; clicks and fills in iframes by ref work.
 - `tab_gone` (the browser restarted): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` keeps failing. Use `tab new` only after `tab_gone`.
 
 ## Repeat tasks: recipes

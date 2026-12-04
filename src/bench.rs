@@ -28,6 +28,9 @@ struct Case {
     background: Option<bool>,
     #[serde(default)]
     note: String,
+    /// Why this case fails today. It still runs and reports, but doesn't fail the bench, so an
+    /// open gap doesn't block releases. Remove it once the case passes.
+    known_failure: Option<String>,
 }
 
 /// `BX_SITES`, else the checkout this binary was built from, else the installed copy (install.sh).
@@ -96,8 +99,11 @@ pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool, list: bool) ->
             let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&results)?;
             writeln!(f, "{row}")?;
         }
-        all_pass &= passed == runs;
-        let note = if case.note.is_empty() { String::new() } else { format!("  ({})", case.note) };
+        all_pass &= passed == runs || case.known_failure.is_some();
+        let mut note = if case.note.is_empty() { String::new() } else { format!("  ({})", case.note) };
+        if let Some(why) = &case.known_failure {
+            note += &format!("  [known failure: {why}]");
+        }
         println!("{:<22} {:<8} {}{note}", name, format!("{passed}/{runs}"), cells.join(", "));
     }
     Ok(all_pass)

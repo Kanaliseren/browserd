@@ -104,3 +104,38 @@ Stagehand's cached actions and typed extract, with the agent as the model. Run t
 | Broken, then repaired | step 2 `wait --text Bibliotheek-ID`: "step 2 of 2 … timed out" (27 s); a changed icon key: "item 1 doesn't match … unknown icon" (2 s). Fixed: 50 | step 2 selector `Search by keyword`: "step 2 of 5 … Element not found" (1.4 s); the snapshot showed the real label. Fixed: 50 |
 
 All items, unique by id, also pass the schema in python-jsonschema (0 errors in 1,206). Fixed sleeps in `extract.more` raced LinkedIn's loader (runs ended at 72–168); waiting for the item count to grow (`wait --fn … --timeout 8000`) fixed it. Each round re-reads the whole page, so huge lists slow down: uncapped Meta "hockey" (~6,300 results) had ~980 after 12 min and was stopped. Use `--limit` there.
+
+## 2026-12-04: CAPTCHA vendors beyond Cloudflare
+
+Cases for each bot-check vendor that a fresh visit can meet, named by vendor. `bx bench --runs 3`, fresh profile per run, Chrome 158, home IP:
+
+| Case | Vendor | Result |
+|---|---|---|
+| akamai-nike | Akamai Bot Manager | 3/3 |
+| awswaf-booking | AWS WAF challenge | 3/3 |
+| px-zillow | HUMAN (PerimeterX) | 3/3 |
+| recaptcha-v3 | reCAPTCHA v3, score ≥ 0.7 (got 0.9) | 3/3 |
+| datadome-etsy | DataDome | 3/3 |
+| datadome-leboncoin | DataDome | 1/3 |
+| datadome-allegro | DataDome | 0/3, CAPTCHA |
+| datadome-g2 | DataDome | 0/3, "Access is temporarily restricted" |
+| datadome-tripadvisor | DataDome | 0/3, CAPTCHA |
+| kasada-hyatt | Kasada | 0/3, blank page behind `ips.js` |
+| bot-detect | deviceandbrowserinfo.com | 0/3: `isAutomatedWithCDP`, `hasInconsistentTimingResolution` |
+
+Engines on datadome-tripadvisor (`probe/run.py`, 2 runs each): Patchright + Chrome headful 0/2, nodriver + Chrome headful 0/2, Camoufox headful 1/2. Patchright and nodriver avoid the `Runtime.enable` leak and still fail, so that leak is not what DataDome blocks on here.
+
+Plain Chrome, no automation and no debugging port (fresh profile, same flags as bx, own Xvfb, screenshot after 25 s): Hyatt **passes**, Tripadvisor "Access is temporarily restricted", Allegro "request limit exceeded" + reCAPTCHA. So Kasada catches our automation; DataDome blocks this machine even without it.
+
+The same five pages from a MacBook on another Dutch home connection (KPN), plain Chrome 157 on a fresh profile: all five load content, no CAPTCHA. Both are clean residential IPs, so DataDome reacts to this host: Chrome-on-Linux traits (SwiftShader WebGL, Linux platform; Camoufox, which fakes them, passed once from this IP) and/or traffic from this host's other browsers raising the IP's score. Next: plain Chrome here again after a quiet day (separates the two), then a real GPU (`/dev/dri`, needs `render` group).
+
+Not covered: hCaptcha (no page found that shows it on load; sites ask on form submit). Geo-blocks from an EU IP look like bot blocks but aren't: homedepot.com (Akamai "Access Denied"), bestbuy.com, realtor.com, footlocker.com.
+
+### Kasada fix: the relay answers `Runtime.enable`
+Raw CDP, bx's flags, fresh profile, one command before opening hyatt.com: nothing 2/2, `Page.enable` 1/1, `Network.enable` 1/1, auto-attach with paused workers 1/1, `WebMCP.enable` 1/1, polling `Runtime.evaluate` each second 1/1, a CDP-created tab in a new window 2/2, a bx-launched Chrome 1/1; `Runtime.enable` **0/2**. With it on, Chrome serializes `console.*` arguments for the client, which a page can observe.
+
+The relay now replies to agents' `Runtime.enable` itself and never forwards it. `bx bench --runs 3`: kasada-hyatt 0/3 (release 0.2.0) → **3/3**; bot-detect 0/3 → **3/3** (`isAutomatedWithCDP` and `hasInconsistentTimingResolution` both gone). Cost: agent-browser learns frames' contexts and console output from the events it turns on, so `console`, `errors` and `eval` after `frame` stop working; open, snapshot, click and fill (in iframes too, by ref), eval, wait, back and screenshots work as before.
+
+The four failing DataDome cases carry `known_failure`: they run and report but don't fail the bench, so they don't block releases.
+
+Full check before release: `bx bench --runs 3` on every fresh case: all 3/3 except cf-antibot 2/3 (the known burst noise above); `bench/handoff/run.sh` 0 failures. After `systemctl --user restart browserd`: google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3, then 3/3 on a rerun (one "CDP session detached" while opening the tab, the same race as two "No target with given id" errors on signed-in cases earlier that day, before this change).

@@ -5,6 +5,7 @@
 //! While the user watches a handoff's live view, every agent's commands on that browser get a "retry in
 //! a minute" error: nothing an agent does (a new tab, a click, a tab switch) can cover his window
 //! or take their keystrokes. (Held instead, agent-browser gives up after 5-8 s with a confusing error.)
+//! Agents' `Runtime.enable` is answered here and never reaches Chrome (see `stubbed`).
 
 use anyhow::Result;
 use std::sync::Arc;
@@ -95,6 +96,12 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
     let to_agent = tokio::sync::Mutex::new(to_agent); // Chrome's replies and our refusals
     let up = async {
         while let Some(Ok(m)) = from_agent.next().await {
+            if let Some(ok) = stubbed(&m) {
+                if to_agent.lock().await.send(ok).await.is_err() {
+                    break;
+                }
+                continue;
+            }
             if watched.load(Ordering::SeqCst) > 0 {
                 if let Some(no) = refused(&m) {
                     if to_agent.lock().await.send(no).await.is_err() {
@@ -141,6 +148,27 @@ fn refused(m: &Message) -> Option<Message> {
     Some(Message::text(no.to_string()))
 }
 
+/// A success reply to `Runtime.enable`, which is then never sent to Chrome. With it on, Chrome
+/// serializes every `console.*` argument for the client, and pages detect that (sites/kasada-hyatt
+/// 0/3 with it, 3/3 without; sites/bot-detect flags `isAutomatedWithCDP`). Agents lose console and
+/// execution-context events: `console`, `errors` and `eval` inside a selected `frame` stop working;
+/// everything else (eval, click and fill in iframes by ref, snapshots) works without them.
+fn stubbed(m: &Message) -> Option<Message> {
+    let Message::Text(text) = m else { return None };
+    if !text.contains("Runtime.enable") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(text).ok()?;
+    if v["method"] != "Runtime.enable" {
+        return None;
+    }
+    let mut ok = json!({ "id": v.get("id")?, "result": {} });
+    if let Some(s) = v.get("sessionId") {
+        ok["sessionId"] = s.clone();
+    }
+    Some(Message::text(ok.to_string()))
+}
+
 /// `Target.createTarget` from an agent opens a new window instead of a tab in the focused one.
 fn own_window(m: Message) -> Message {
     let Message::Text(text) = &m else { return m };
@@ -169,6 +197,15 @@ mod tests {
         assert_eq!(out(r#"{"id":2,"method":"Target.createTarget"}"#)["params"]["newWindow"], true);
         assert!(out(r#"{"id":3,"method":"Target.createTarget","params":{},"sessionId":"S"}"#)["params"].get("newWindow").is_none());
         assert!(out(r#"{"id":4,"method":"Runtime.evaluate","params":{"expression":"'Target.createTarget'"}}"#)["params"].get("newWindow").is_none());
+    }
+
+    #[test]
+    fn runtime_enable_is_answered_here() {
+        let ok = |s: &str| stubbed(&Message::text(s)).map(|m| serde_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
+        assert_eq!(ok(r#"{"id":3,"sessionId":"S","method":"Runtime.enable"}"#).unwrap(), json!({ "id": 3, "sessionId": "S", "result": {} }));
+        assert_eq!(ok(r#"{"id":4,"method":"Runtime.enable","params":{}}"#).unwrap(), json!({ "id": 4, "result": {} }));
+        assert!(ok(r#"{"id":5,"method":"Runtime.evaluate","params":{"expression":"'Runtime.enable'"}}"#).is_none());
+        assert!(ok(r#"{"id":6,"method":"Page.enable"}"#).is_none());
     }
 
     #[test]

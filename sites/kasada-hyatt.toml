@@ -1,0 +1,4 @@
+# Kasada serves a blank page with its ips.js; a pass reloads into the real page.
+url = "https://www.hyatt.com/en-US/explore-hotels"
+pass = "find your hyatt"
+note = "Kasada: Hyatt hotel list"
