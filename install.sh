@@ -21,7 +21,8 @@ export PATH="$BIN:$PATH"
 latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" | sed 's|.*/tag/v||')
 [[ $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "could not find the latest release (got '$latest')"
 installed=$(bx --version 2>/dev/null | cut -d' ' -f2 || true)
-if [ "$installed" = "$latest" ] && [ -d "$APP" ]; then echo "browserd $latest is up to date"; exit 0; fi
+# Up to date only once a run got to the end (the service is enabled last).
+if [ "$installed" = "$latest" ] && [ -d "$APP" ] && systemctl --user is-enabled -q browserd 2>/dev/null; then echo "browserd $latest is up to date"; exit 0; fi
 running=0
 if systemctl --user is-active -q browserd 2>/dev/null; then
   running=1
@@ -33,15 +34,18 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 # System packages: a virtual display, VNC for live views, and (first install) Chrome's libraries.
-pkgs="xvfb x11vnc novnc curl"
+deps="xvfb, x11vnc, novnc, curl"
+missing=$(for p in xvfb x11vnc novnc curl; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || echo "$p"; done)
 if [ ! -e ~/.local/opt/google-chrome ]; then
   curl -fsSLo "$tmp/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-  pkgs="$pkgs $(dpkg-deb -f "$tmp/chrome.deb" Depends | tr ',' '\n' | sed 's/|.*//; s/(.*)//; s/ //g' | grep -v '^$' | tr '\n' ' ')"
+  deps="$deps, $(dpkg-deb -f "$tmp/chrome.deb" Depends)"
+  missing="$missing chrome-libraries"
 fi
-missing=$(for p in $pkgs; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || echo "$p"; done)
-if [ -n "$missing" ]; then
+if [ -n "${missing// }" ]; then
   say "Installing packages (sudo): $(echo $missing)"
-  sudo apt-get update -qq && sudo apt-get install -y -qq $missing
+  # `satisfy` resolves Chrome's dependency string as written, renamed packages included
+  # (Ubuntu 24.04's libasound2 is provided by libasound2t64).
+  sudo apt-get update -qq && sudo apt-get satisfy -y -qq --no-install-recommends "$deps"
 fi
 
 # agent-browser, which agents drive the browser with.
@@ -73,7 +77,9 @@ done
 for d in ~/.claude/skills ~/.agents/skills; do mkdir -p "$d" && ln -sfn "$APP/skill/browser" "$d/browser"; done
 
 # Services: user services that keep running after logout.
-loginctl enable-linger "$USER" 2>/dev/null || echo "note: run 'sudo loginctl enable-linger $USER' so browserd keeps running after you log out"
+if ! loginctl show-user "$(id -un)" -p Linger 2>/dev/null | grep -q yes; then
+  loginctl enable-linger "$(id -un)" 2>/dev/null || echo "note: run 'sudo loginctl enable-linger $(id -un)' so browserd keeps running after you log out"
+fi
 systemctl --user daemon-reload
 systemctl --user enable -q --now update-chrome.timer browserd-update.timer
 if [ "$running" = 1 ]; then systemctl --user restart browserd; else systemctl --user enable -q --now browserd; fi
