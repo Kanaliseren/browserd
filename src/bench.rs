@@ -149,7 +149,7 @@ async fn as_agent(agent_ws: &str, case: &Case, probe: &str) -> Result<String> {
     getrandom::fill(&mut b)?;
     let session = format!("bench-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
     let ab = async |args: &[&str]| -> Result<Value> {
-        let run = tokio::process::Command::new("agent-browser")
+        let run = tokio::process::Command::from(crate::agent_browser())
             .args(["--cdp", agent_ws, "--session", &session, "--pin-tab", "--idle-timeout", "1m"])
             .args(args)
             .arg("--json")

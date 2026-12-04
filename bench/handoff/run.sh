@@ -12,8 +12,9 @@ BX=$PWD/target/release/bx H=$PWD/bench/handoff
 export BX_CHROME="${BX_CHROME:-$(readlink -f ~/.local/opt/google-chrome)/opt/google/chrome/chrome}"
 export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) BX_LIVE_PORT=0 BX_LIVE_USER=test@example BX_LIVE_URL=https://sandbox.invalid
 chmod 700 "$XDG_RUNTIME_DIR"
-# agent-browser's sessions live here too, so `close --all` below never reaches real agents' sessions.
-export AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/agent-browser; unset AGENT_BROWSER_SESSION AGENT_BROWSER_NAMESPACE
+# bx keeps agent-browser's sessions here (in the private runtime dir), so `close --all` below never
+# reaches real agents' sessions.
+export AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/browserd/ab; unset AGENT_BROWSER_SESSION AGENT_BROWSER_NAMESPACE
 $BX serve >"$XDG_RUNTIME_DIR/serve.log" 2>&1 & SP=$!
 P=handoff-test; fails=0
 VNCPIDS=()   # this test's x11vnc processes; only their shared memory counts as a leak
@@ -88,21 +89,40 @@ mine=$(node $H/front.mjs "$PORT" value example.org/new-window); theirs=$(node $H
 [ "$mine" = abcdefghijklmnopqrstuvwxyz0123456789 ] && [ -z "$theirs" ] && [ $refused = 3 ] && echo "ok    another agent's clicks while he types are refused; no key leaks" \
   || { echo "FAIL  clicks while he types: his field '$mine', theirs '$theirs', refused $refused/3, viewer $viewer, token ${#TOKEN} chars"; fails=$((fails+1)); }
 # The same for another agent switching tabs: Chrome raises that tab's window over his (the
-# keyboard stays), so his screen would show C's page. C flips between two tabs titled c-tab.
+# keyboard stays), so his screen would show C's page. His window (titled his-page) must stay on
+# top. C's second tab came from a link, so it shares C's window and shows only once selected:
+# after he leaves, C's next command must find the tab it last switched to shown.
 ontop() { xwininfo -display "$XDISPLAY" -root -children | grep -m1 -o '"[^"]*- Google Chrome"'; }
-active() { $BX ab -p $P -s web-c0000001 -- tab list --json | jq -r '.data.tabs[] | select(.active) | .tabId'; }
-CT=$(active); must $BX ab -p $P -s web-c0000001 -- tab new https://example.net/second; CT2=$(active)
-must $BX ab -p $P -s web-c0000001 -- eval "document.title = 'c-tab'"
-must $BX ab -p $P -s web-c0000001 -- tab "$CT"; must $BX ab -p $P -s web-c0000001 -- eval "t.value = ''; t.focus(); document.title = 'c-tab'"
+tabid() { $BX ab -p $P -s web-c0000001 -- tab list --json | jq -r ".data.tabs[] | select($1) | .tabId"; }
+CT=$(tabid .active)
+must $BX ab -p $P -s web-c0000001 -- eval "document.body.insertAdjacentHTML('beforeend', '<a id=l target=_blank href=https://example.net/sibling>s</a>')"
+must $BX ab -p $P -s web-c0000001 -- click '#l'; sleep 1; CT2=$(tabid '.url | test("sibling")')
+must $BX ab -p $P -s web-c0000001 -- tab "$CT"; must $BX ab -p $P -s web-c0000001 -- eval "t.value = ''; t.focus()"
+node $H/front.mjs "$PORT" eval example.org/new-window "document.title = 'his-page'" >/dev/null
 node $H/front.mjs "$PORT" field example.org/new-window
 node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1
 python3 $H/keys.py "$VNC" slow:abcdefghijklmnopqrstuvwxyz0123456789 & KP=$!
-shown=0; for t in "$CT2" "$CT" "$CT2" "$CT"; do sleep 0.3; must $BX ab -p $P -s web-c0000001 -- tab "$t"; [[ $(ontop) == *c-tab* ]] && shown=$((shown+1)); done
-wait $KP; sleep 0.5; kill $VW 2>/dev/null
+shown=0; for t in "$CT2" "$CT" "$CT2"; do
+  sleep 0.4; $BX ab -p $P -s web-c0000001 -- tab "$t" >/dev/null 2>&1
+  [ "$(ontop)" = '"his-page - Google Chrome"' ] || shown=$((shown+1))
+done
+wait $KP; sleep 0.5; kill $VW 2>/dev/null; wait $VW 2>/dev/null; sleep 0.5
 mine=$(node $H/front.mjs "$PORT" value example.org/new-window); theirs=$(node $H/front.mjs "$PORT" eval example.net/clicker "t.value")
-[ "$mine" = abcdefghijklmnopqrstuvwxyz0123456789 ] && [ -z "$theirs" ] && [ $shown = 0 ] && echo "ok    another agent's tab switches while he types neither show nor leak" \
-  || { echo "FAIL  tab switches while he types: C's page on top $shown/4, his field '$mine', theirs '$theirs'"; fails=$((fails+1)); }
-must $BX ab -p $P -s web-c0000001 -- tab close "$CT2"
+vis=$($BX ab -p $P -s web-c0000001 -- eval "location.pathname + ' ' + document.visibilityState" 2>&1)
+[ "$mine" = abcdefghijklmnopqrstuvwxyz0123456789 ] && [ -z "$theirs" ] && [ $shown = 0 ] && [[ $vis == *"/sibling visible"* ]] && echo "ok    another agent's tab switches while he types stay behind his window, and apply after" \
+  || { echo "FAIL  tab switches while he types: his window not on top $shown/3 (last $(ontop)), after: '$vis', his field '$mine', theirs '$theirs'"; fails=$((fails+1)); }
+must $BX ab -p $P -s web-c0000001 -- tab close "$CT2"; must $BX ab -p $P -s web-c0000001 -- tab "$CT"
+# Another agent's new tabs while he types open behind his window, so they take none of his keys.
+abc=abcdefghijklmnopqrstuvwxyz0123456789; node $H/front.mjs "$PORT" field example.org/new-window
+node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1
+abc=$abc$abc$abc$abc$abc$abc; python3 $H/keys.py "$VNC" slow:$abc & KP=$!
+n=0 OP=(); while kill -0 $KP 2>/dev/null; do n=$((n+1)); $BX ab -p $P -s web-d$(printf %07d $n) -- open https://example.net/typing-$n >/dev/null 2>&1 & OP+=($!); sleep 0.4; done
+wait $KP "${OP[@]}"; sleep 0.5; kill $VW 2>/dev/null
+mine=$(node $H/front.mjs "$PORT" value example.org/new-window)
+opened=$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.url | test("typing-"))] | length')
+[ "$mine" = $abc ] && echo "ok    another agent's $opened new tabs while he types take none of his keys" \
+  || { echo "FAIL  $opened new tabs while he types: his field '$mine'"; fails=$((fails+1)); }
+for i in $(seq $n); do $BX ab -p $P -s web-d$(printf %07d $i) -- tab close >/dev/null 2>&1; done
 must $BX ab -p $P -s web-c0000001 -- click '#t'   # after he leaves, clicks work again
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
@@ -126,6 +146,10 @@ $BX handoff -p bare --url example.org >/dev/null 2>&1 || [ "$($BX list | jq '[.r
 $BX check -p bare -s web-x >/dev/null 2>&1 || [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" != 0 ] \
   && { echo "FAIL  check -s on a stopped profile started it or passed"; fails=$((fails+1)); } || echo "ok    check -s on a stopped profile fails without starting it"
 $BX handoff -p $P -s web-typo0001 >/dev/null 2>&1 && { echo "FAIL  handoff on a session with no page was accepted"; fails=$((fails+1)); } || echo "ok    handoff refuses a session with no page (typo)"
+# An agent's own agent-browser namespace doesn't hide its session from bx.
+must env AGENT_BROWSER_NAMESPACE=agent-ns $BX ab -p $P -s web-ns000001 -- open https://example.com/ns
+AGENT_BROWSER_NAMESPACE=other-ns $BX check -p $P -s web-ns000001 >/dev/null 2>&1 && echo "ok    check finds a session opened under an agent-browser namespace" \
+  || { echo "FAIL  check lost a session opened under an agent-browser namespace"; fails=$((fails+1)); }
 n0=$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.type == "page")] | length')
 $BX check -p $P -s web-typo0002 >/dev/null 2>&1 && { echo "FAIL  check on a typo'd session was accepted"; fails=$((fails+1)); } \
   || { [ "$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.type == "page")] | length')" = "$n0" ] && echo "ok    check refuses a typo'd session without opening a tab" || { echo "FAIL  check on a typo'd session opened a tab"; fails=$((fails+1)); }; }

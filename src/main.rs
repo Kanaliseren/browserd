@@ -156,7 +156,7 @@ async fn run() -> Result<()> {
         Cmd::Ab { p, session, args } => {
             use std::os::unix::process::CommandExt;
             let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
-            let err = std::process::Command::new("agent-browser")
+            let err = agent_browser()
                 // Chrome's own announced endpoint, not a port probe. Idle sessions detach after
                 // 10 min, so an abandoned agent doesn't keep Chrome "active".
                 .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", &ab_session(&p.profile, &session), "--pin-tab", "--idle-timeout", "10m"])
@@ -239,6 +239,19 @@ async fn run() -> Result<()> {
     Ok(())
 }
 
+/// Where `bx`'s agent-browser sessions keep their state.
+fn ab_dir() -> std::path::PathBuf {
+    daemon::run_dir().join("ab")
+}
+
+/// agent-browser for `bx`: its sessions' state always in `ab_dir`, whatever socket dir or
+/// namespace the agent's environment sets, so `session_tab` finds them.
+pub fn agent_browser() -> std::process::Command {
+    let mut c = std::process::Command::new("agent-browser");
+    c.env("AGENT_BROWSER_SOCKET_DIR", ab_dir()).env_remove("AGENT_BROWSER_NAMESPACE");
+    c
+}
+
 /// agent-browser's session names are global and pin a tab: scope them by profile, so one name
 /// used with two profiles gets a tab in each instead of `tab_gone`. The length prefix keeps every
 /// (profile, session) pair distinct, since both may contain `-`.
@@ -250,10 +263,7 @@ fn ab_session(profile: &str, session: &str) -> String {
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
     // agent-browser keeps `<session>.target` for every session that opened a tab; asking it about
     // an unknown one (a typo) would open a blank tab for it.
-    let dir = std::env::var_os("AGENT_BROWSER_SOCKET_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("agent-browser"));
-    if !dir.join(format!("{}.target", ab_session(profile, session))).exists() {
+    if !ab_dir().join(format!("{}.target", ab_session(profile, session))).exists() {
         bail!("no session `{session}` on profile `{profile}` (typo in the name?); `bx ab -s {session} -- open <url>` first");
     }
     // Never starts the browser: a stopped profile has no session tabs.
@@ -271,7 +281,7 @@ async fn session_tab(profile: &str, session: &str) -> Result<String> {
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
-    let out = tokio::process::Command::new("agent-browser")
+    let out = tokio::process::Command::from(agent_browser())
         .args(["--cdp", &ws, "--session", &ab_session(profile, session), "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
         .output()
         .await

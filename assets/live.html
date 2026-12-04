@@ -42,21 +42,31 @@
   const status = document.getElementById('status');
   const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + base + '/ws';
   // Reconnects in place (a reload would lose text typed below); gives up after 5 failures in a row
-  // (the handoff ended or expired).
-  let rfb, live = false, failures = 0, finished = false;
+  // (the handoff ended or expired). Disconnected while the page is hidden: a connected view holds
+  // back every agent's clicks on this browser, and a hidden page takes no keys anyway.
+  let rfb, retry, live = false, failures = 0, finished = false, paused = false;
   const connect = () => {
-    rfb = new RFB(document.getElementById('screen'), url);
+    if (document.hidden) { paused = true; return; }
+    const me = rfb = new RFB(document.getElementById('screen'), url);
     rfb.scaleViewport = true;
     rfb.addEventListener('connect', () => { live = true; failures = 0; status.textContent = 'live'; });
     rfb.addEventListener('disconnect', () => {
+      if (me !== rfb) return; // a connection replaced after the page was hidden and shown again
       live = false;
       if (finished) return;
+      if (paused) { status.textContent = 'paused while this page is hidden'; return; }
       if (++failures > 5) { status.textContent = 'disconnected (the handoff may have ended; ask the agent)'; return; }
       status.textContent = 'reconnecting…';
-      setTimeout(connect, 2000);
+      retry = setTimeout(connect, 2000);
     });
   };
   connect();
+  document.addEventListener('visibilitychange', () => {
+    if (finished) return;
+    clearTimeout(retry);
+    if (document.hidden) { paused = true; try { rfb.disconnect(); } catch {} }
+    else if (paused) { paused = false; failures = 0; connect(); }
+  });
   // Phones have no VNC keyboard: send typed text as key presses.
   const keysym = (ch) => { const c = ch.codePointAt(0); return c < 0x100 ? c : 0x01000000 + c; };
   document.getElementById('typer').addEventListener('submit', (e) => {
