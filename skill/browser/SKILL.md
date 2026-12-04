@@ -34,7 +34,7 @@ A *recipe* is a task you worked out once (the `bx ab` steps, plus JS that reads 
 
 1. Before working a page out, run `bx run` (no name): it lists saved recipes with `about` and params. If one fits, `bx run <name> -s <session> --param query=adidas` (`--limit 200` stops early). It prints `{count, stopped, items}`, every item checked against the recipe's schema.
 2. If it fails, the error names the step, its intent (`what`) and the file; your tab stays on the page. Look (`snapshot -i`), fix that step or `extract.js` so it does `what` again, and run it again until it passes. A schema mismatch means the JS reads the page wrong, or the data really changed shape (then change the schema too).
-3. No recipe fits and the task will repeat: do it with `bx ab` first, then write `~/.local/share/browserd/recipes/<name>.toml` and run it until it passes. Selectors must survive a reload: CSS selectors or `find role|text|label …`, never refs (`@e3`); `bx run` refuses refs.
+3. No recipe fits and the task will repeat: do it with `bx ab` first (sign in there too: params are for queries and filters, secrets stay in `bx secret`), then write `~/.local/share/browserd/recipes/<name>.toml` and run it until it passes. Selectors must survive a reload: CSS selectors or `find role|text|label …`, never refs (`@e3`); `bx run` refuses refs.
 
 ```toml
 about = "Active ads in the Meta Ad Library for a keyword and country"

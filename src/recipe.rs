@@ -190,9 +190,6 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         };
         let before = items.len();
         for item in batch {
-            if limit.is_some_and(|l| items.len() >= l) {
-                break;
-            }
             // Every read is checked, repeats too: a card that reads differently later is a bug as well.
             anyhow::ensure!(item.is_object(), "extract.js must return objects, got {}\n{}", short(&item), repair("extract.js"));
             let errors: Vec<String> = schema.iter_errors(&item).take(5).map(|e| format!("{}: {e}", e.instance_path())).collect();
@@ -203,7 +200,7 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
                 Some(k) => item.get(k).filter(|v| !v.is_null()).map(Value::to_string).with_context(|| format!("an item has no `{k}` (extract.key): {}\n{}", short(&item), repair("extract.js")))?,
                 None => item.to_string(),
             };
-            if seen.insert(id) {
+            if seen.insert(id) && limit.is_none_or(|l| items.len() < l) {
                 items.push(item);
             }
         }
