@@ -3,7 +3,7 @@ name = "browserd"
 version = "0.2.1"
 edition = "2024"
 license = "AGPL-3.0-only"
-repository = "https://github.com/Kanaliseren/browserd"
+repository = "https://github.com/Nand-R/browserd"
 
 [[bin]]
 name = "bx"

@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Installs or updates browserd (`bx`) for the current user on Debian/Ubuntu x86_64:
-#   curl -fsSL https://github.com/Kanaliseren/browserd/releases/latest/download/install.sh | bash
+#   curl -fsSL https://github.com/Nand-R/browserd/releases/latest/download/install.sh | bash
 # `bx update` runs this again. Updating restarts the service, which closes every browser, so an
 # update waits until none is open. Needs sudo only the first time (apt packages).
 set -euo pipefail
-REPO=Kanaliseren/browserd
+REPO=Nand-R/browserd
 # The agent-browser release bx is tested with (bx reads its session files).
 AB_VERSION=0.45.0
 APP=~/.local/share/browserd/app
