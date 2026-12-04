@@ -2,22 +2,29 @@
 //   node front.mjs <port>                 which tab is visible
 //   node front.mjs <port> popup           the front tab opens a sign-in popup (with opener)
 //   node front.mjs <port> activate <text> brings the tab whose URL contains <text> to the front
-//   node front.mjs <port> alert <text>    that tab opens an alert() once it gets focus (no agent-browser accepts it)
+//   node front.mjs <port> shrink <text>   makes that tab's window 500x550 at (100,160), as a sized popup
+//   node front.mjs <port> alert <text>    that tab opens a confirm() once it gets focus (agent-browser leaves those open)
 const [port, cmd, arg] = process.argv.slice(2);
 const pages = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter(p => p.type === "page");
 const send = (p, method, params = {}) => new Promise(res => {
   const ws = new WebSocket(p.webSocketDebuggerUrl);
   ws.onopen = () => ws.send(JSON.stringify({ id: 1, method, params }));
   ws.onmessage = m => { res(JSON.parse(m.data).result); ws.close(); };
-  setTimeout(() => res(null), 2000);
+  setTimeout(() => { res(null); ws.close(); }, 2000);
 });
 const evalIn = async (p, expression) => (await send(p, "Runtime.evaluate", { expression, returnByValue: true, userGesture: true }))?.result?.value;
 if (cmd === "activate") {
   await send(pages.find(p => p.url.includes(arg)), "Page.bringToFront");
   process.exit(0);
 }
+if (cmd === "shrink") { // browser-level calls: the browser endpoint, not the tab's
+  const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
+  const { windowId } = await send({ webSocketDebuggerUrl }, "Browser.getWindowForTarget", { targetId: pages.find(p => p.url.includes(arg)).id });
+  await send({ webSocketDebuggerUrl }, "Browser.setWindowBounds", { windowId, bounds: { left: 100, top: 160, width: 500, height: 550 } });
+  process.exit(0);
+}
 if (cmd === "alert") { // the tab opens an alert, which takes the keyboard from every page
-  await send(pages.find(p => p.url.includes(arg)), "Runtime.evaluate", { expression: "addEventListener('focus', () => alert('x')), 1" });
+  await send(pages.find(p => p.url.includes(arg)), "Runtime.evaluate", { expression: "addEventListener('focus', () => confirm('x')), 1" });
   process.exit(0);
 }
 const visible = [];
@@ -29,3 +36,4 @@ const focused = states.filter(([, s]) => s?.[0] === "visible" && s[1]).map(([p])
 visible.push(...(focused.length ? focused : states.filter(([, s]) => s?.[0] === "visible").map(([p]) => p)));
 if (cmd === "popup") await evalIn(visible[0], "window.open('https://example.org/popup', 'signin', 'popup,width=500,height=600') && 1");
 else console.log(visible.map(p => p.url).join(" ") || "none");
+process.exit(0); // a tab that never answered keeps its socket open

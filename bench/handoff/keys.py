@@ -1,6 +1,6 @@
 # Minimal RFB client: types over x11vnc's unix socket, like Nand's keyboard in the live view.
 # Usage: keys.py <socket> <step>...   step: a combo ("ctrl+t", "ctrl+shift+tab"), "pause" (1 s, as a
-# person hesitates), or any text ("\n" = Enter)
+# person hesitates), "click:<x>,<y>" (left click on the screen), or any text ("\n" = Enter)
 import socket, struct, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])
 s.recv(12); s.sendall(b"RFB 003.008\n")
@@ -16,6 +16,9 @@ for step in sys.argv[2:]:
     *mods, last = step.split("+")
     if step == "pause":
         time.sleep(1)
+    elif step.startswith("click:"):
+        x, y = map(int, step[6:].split(","))
+        for buttons in (0, 1, 0): s.sendall(struct.pack(">BBHH", 5, buttons, x, y)); time.sleep(0.05)
     elif mods and all(m in MODS for m in mods):
         for m in mods: key(MODS[m], True)
         tap(0xff09 if last == "tab" else ord(last))

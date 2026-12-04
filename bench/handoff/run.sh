@@ -43,11 +43,28 @@ node $H/front.mjs "$PORT" alert example.net/dialog; node $H/front.mjs "$PORT" ac
 expect "a tab whose alert holds the keyboard takes the screen -> back to his" 1.5 example.org/again
 python3 $H/keys.py "$VNC" ctrl+l pause pause 'example.org/hung\n'; expect "his address bar while another tab hangs" 2 example.org/hung
 curl -s "http://127.0.0.1:$PORT/json/close/$DLG" >/dev/null
+# The same from an agent's own window (where agents' tabs live): the window comes up over his.
+agent_tab https://example.net/own-dialog; sleep 1
+node $H/front.mjs "$PORT" alert example.net/own-dialog; node $H/front.mjs "$PORT" activate example.net/own-dialog
+expect "an agent window with a dialog takes the screen -> back to his" 1.5 example.org/hung
+# Visible isn't proof he can see it (a covered window's tab reports visible): his keyboard must work.
+python3 $H/keys.py "$VNC" ctrl+l pause 'example.org/typed-after\n'; expect "... and his keyboard reaches his tab" 2 example.org/typed-after
+# A new window of his starts in its address bar (no page has the keyboard), as an agent opens a tab.
+python3 $H/keys.py "$VNC" ctrl+n pause pause 'example.org/new-window\n' & KP=$!
+sleep 0.5; agent_tab https://example.net/during-new; wait $KP; expect "his new window (ctrl+N) while an agent opens a tab" 2 example.org/new-window
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
 node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in front" 1 example.org/popup
 agent_tab https://example.org/info;                        expect "agent tab -> Nand's popup" 1.5 example.org/popup
 $BX handoff -p $P -s web-a0000001 >/dev/null;         expect "repeat handoff leaves the popup in front" 1 example.org/popup
+# His sign-in popup closes; the agent window it covered must not be what he sees.
+curl -s "http://127.0.0.1:$PORT/json/close/$(curl -s "http://127.0.0.1:$PORT/json" | jq -r '.[] | select(.url == "https://example.org/popup") | .id')" >/dev/null
+sleep 1; python3 $H/keys.py "$VNC" ctrl+l pause 'example.org/after-popup\n'; expect "his popup closes -> his tab, not the agent window under it" 2 example.org/after-popup
+# With a popup smaller than the screen (popups open full-screen here, but a page can resize its
+# own), he clicks the main window's address bar beside it, an agent opens a tab, he types.
+node $H/front.mjs "$PORT" popup; sleep 1; node $H/front.mjs "$PORT" shrink example.org/popup; sleep 0.4
+python3 $H/keys.py "$VNC" click:725,61 pause; agent_tab https://example.net/beside
+python3 $H/keys.py "$VNC" 'example.org/main-bar\n'; expect "his main address bar beside his popup, as an agent opens a tab" 2 example.org/main-bar
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 $BX stop -p bare >/dev/null 2>&1
 $BX handoff -p bare >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } \

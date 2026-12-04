@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use crate::cdp::Cdp;
@@ -155,6 +155,29 @@ impl Browser {
         }
         terminate(&mut self.xvfb).await;
     }
+}
+
+/// The X window holding the keyboard on `display`. With no window manager, Chrome gives it to its
+/// active window, so it tells which window is in front when no page has focus (an address bar or a
+/// dialog has it). Raw X11 (Xvfb runs without auth): connection setup, then GetInputFocus.
+pub async fn x_focus(display: u32) -> Option<u32> {
+    let ask = async {
+        let mut s = tokio::net::UnixStream::connect(format!("/tmp/.X11-unix/X{display}")).await.ok()?;
+        // Little-endian, protocol 11.0, no auth.
+        s.write_all(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]).await.ok()?;
+        let mut head = [0u8; 8];
+        s.read_exact(&mut head).await.ok()?;
+        if head[0] != 1 {
+            return None;
+        }
+        let mut setup = vec![0u8; u16::from_le_bytes([head[6], head[7]]) as usize * 4];
+        s.read_exact(&mut setup).await.ok()?;
+        s.write_all(&[43, 0, 1, 0]).await.ok()?; // GetInputFocus
+        let mut reply = [0u8; 32];
+        s.read_exact(&mut reply).await.ok()?;
+        (reply[0] == 1).then(|| u32::from_le_bytes([reply[8], reply[9], reply[10], reply[11]]))
+    };
+    tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
 }
 
 /// Xvfb on a display it picks itself (`-displayfd`), so concurrent launches never collide.

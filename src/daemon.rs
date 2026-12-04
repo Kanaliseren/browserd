@@ -527,8 +527,9 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             let active = Arc::new(AtomicBool::new(true));
             if let Some((family, last)) = start {
                 let known = pages.iter().filter_map(|p| p["targetId"].as_str().map(String::from)).collect();
-                let front = Front { family, last, known };
-                tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), front, live.browser.cdp.clone(), active.clone()));
+                let front = Front { family, last, known, his_x: HashMap::new() };
+                let (cdp, display) = (live.browser.cdp.clone(), live.browser.display);
+                tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), front, cdp, display, active.clone()));
             }
             live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending, active });
         }
@@ -582,14 +583,18 @@ struct Front {
     /// The one of his he was last on; it comes back when another agent takes the screen.
     last: String,
     known: std::collections::HashSet<String>,
+    /// His windows: the X window that holds the keyboard -> Chrome's window id. Tells which of his
+    /// windows he is in when no page has the keyboard (his address bar), and that a window of
+    /// another agent's took it (its dialog).
+    his_x: HashMap<u32, i64>,
 }
 
 impl Front {
-    /// A new tab is his if one of his opened it, or it starts on the new-tab page (ctrl+T or +;
-    /// agents' tabs start on about:blank or a URL).
+    /// A new tab is his if one of his opened it, or it starts on one of Chrome's own pages (ctrl+T,
+    /// +, history, passwords; agents' tabs start on about:blank or a URL).
     fn is_his(&self, page: &Value) -> bool {
         page["openerId"].as_str().is_some_and(|o| self.family.iter().any(|f| f == o))
-            || matches!(page["url"].as_str(), Some("chrome://newtab/" | "chrome://new-tab-page/"))
+            || page["url"].as_str().is_some_and(|u| u.starts_with("chrome://"))
     }
 
     /// A new tab of his becomes the one he's on: ctrl+T puts the keyboard in the address bar, so
@@ -609,7 +614,7 @@ impl Front {
 /// events at once (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL),
 /// one checks every 0.15 s that one of his tabs is in front (visible and holding the keyboard) and
 /// cancels the handoff when his last tab is closed.
-async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Arc<crate::cdp::Cdp>, active: Arc<AtomicBool>) {
+async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Arc<crate::cdp::Cdp>, display: u32, active: Arc<AtomicBool>) {
     let deadline = Instant::now() + handoff_ttl();
     let on = |a: &AtomicBool| a.load(Ordering::SeqCst) && Instant::now() < deadline;
     let front = Arc::new(StdMutex::new(front));
@@ -646,6 +651,7 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
     };
     let (f, c, a) = (front, cdp, active.clone());
     let sweep = async move {
+        let window = async |t: &str| c.call("Browser.getWindowForTarget", json!({ "targetId": t }), None).await.ok().and_then(|w| w["windowId"].as_i64());
         // No CDP event says "another tab was selected", so this poll is the bound for that case.
         let mut tick = tokio::time::interval(Duration::from_millis(150));
         loop {
@@ -692,27 +698,58 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                 };
                 let his = states(family.clone()).await;
                 match his.iter().find(|(_, visible, focus)| *visible && *focus) {
-                    Some((t, ..)) => f.lock().unwrap().last = t.clone(),
+                    Some((t, ..)) => {
+                        let (x, w) = (crate::browser::x_focus(display).await, window(t).await);
+                        let mut f = f.lock().unwrap();
+                        f.last = t.clone();
+                        if let (Some(x), Some(w)) = (x, w) {
+                            f.his_x.insert(x, w);
+                        }
+                    }
                     // No page of his has the keyboard: another tab took it, or he is in Chrome's own
                     // UI (the address bar, a menu), where no page has it. Only the first is a takeover.
                     None => {
-                        // He may have switched tabs on the way (ctrl+Tab, then ctrl+L): his tab is the
-                        // visible one of his in the window he was in (a window shows only its selected tab).
-                        let window = async |t: &str| c.call("Browser.getWindowForTarget", json!({ "targetId": t }), None).await.ok().map(|w| w["windowId"].clone());
-                        let last = f.lock().unwrap().last.clone();
-                        let here = window(&last).await;
-                        for (t, visible, _) in his.iter().filter(|(t, ..)| *t != last) {
-                            if *visible && here.is_some() && window(t).await == here {
-                                f.lock().unwrap().last = t.clone();
-                                break;
+                        // (tab, window) of his showing: a window shows only its selected tab.
+                        let mut shown = vec![];
+                        for (t, visible, _) in &his {
+                            if *visible {
+                                shown.push((t.clone(), window(t).await));
                             }
                         }
-                        // A takeover shows as another tab holding the keyboard, or, when that tab's
-                        // dialog holds it (no page has it, as with his address bar), as none of his
-                        // tabs showing.
+                        // The window holding the keyboard: one of his, or a new one with a tab of his
+                        // (ctrl+N), else another agent's (its dialog). Unknown if X can't tell.
+                        let here = match crate::browser::x_focus(display).await {
+                            Some(x) => {
+                                let mut f = f.lock().unwrap();
+                                let mapped = f.his_x.get(&x).copied();
+                                let new = || shown.iter().filter_map(|(_, w)| *w).find(|w| !f.his_x.values().any(|v| v == w));
+                                match mapped.or_else(new) {
+                                    Some(w) => {
+                                        f.his_x.insert(x, w);
+                                        Some(Some(w))
+                                    }
+                                    None => Some(None),
+                                }
+                            }
+                            None => None,
+                        };
+                        // He may have switched tabs or windows on the way (ctrl+Tab or a click, then
+                        // the address bar): his tab is the one showing in the window he is in.
+                        let in_window = match here {
+                            Some(w) => w,
+                            None => {
+                                let last = f.lock().unwrap().last.clone();
+                                window(&last).await
+                            }
+                        };
+                        if let Some((t, _)) = shown.iter().find(|(_, w)| w.is_some() && *w == in_window) {
+                            f.lock().unwrap().last = t.clone();
+                        }
+                        // A takeover shows as another tab holding the keyboard or, when that tab's
+                        // dialog holds it (no page has it, as with his address bar), as another
+                        // window holding the keyboard or none of his tabs showing.
                         let others = pages.iter().filter_map(|p| p["targetId"].as_str()).filter(|t| !family.iter().any(|f| f == t));
-                        let shown = his.iter().any(|(_, visible, _)| *visible);
-                        intruder = !shown || states(others.map(String::from).collect()).await.iter().any(|(_, _, focus)| *focus);
+                        intruder = here == Some(None) || shown.is_empty() || states(others.map(String::from).collect()).await.iter().any(|(_, _, focus)| *focus);
                     }
                 }
             }
