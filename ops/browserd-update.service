@@ -1,0 +1,7 @@
+[Unit]
+Description=Install the latest browserd release (skipped while browsers are open)
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/bx update
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin

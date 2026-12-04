@@ -30,8 +30,16 @@ struct Case {
     note: String,
 }
 
+/// `BX_SITES`, else the checkout this binary was built from, else the installed copy (install.sh).
 pub fn sites_dir() -> PathBuf {
-    std::env::var("BX_SITES").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/sites")))
+    if let Ok(d) = std::env::var("BX_SITES") {
+        return PathBuf::from(d);
+    }
+    let built = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/sites"));
+    if built.is_dir() {
+        return built;
+    }
+    PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".local/share/browserd/app/sites")
 }
 
 pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool, list: bool) -> Result<bool> {

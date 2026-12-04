@@ -2,9 +2,9 @@
 //! in a window of its own. Chrome draws only the front tab of each window, so agents' tabs in one
 //! shared window stalled in the background (no frames: screenshots timed out, clicks took ~5 s).
 //! Alone in its window, a tab stays in front and keeps rendering even under other windows.
-//! While Nand watches a handoff's live view, every agent's commands on that browser get a "retry in
+//! While the user watches a handoff's live view, every agent's commands on that browser get a "retry in
 //! a minute" error: nothing an agent does (a new tab, a click, a tab switch) can cover his window
-//! or take his keystrokes. (Held instead, agent-browser gives up after 5-8 s with a confusing error.)
+//! or take their keystrokes. (Held instead, agent-browser gives up after 5-8 s with a confusing error.)
 
 use anyhow::Result;
 use std::sync::Arc;
@@ -124,7 +124,7 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
     Ok(())
 }
 
-/// The error reply to an agent's request while Nand watches. Two calls that show nothing still pass:
+/// The error reply to an agent's request while the user watches. Two calls that show nothing still pass:
 /// agent-browser's connect check, and resuming a new frame or worker it auto-attached (paused until
 /// then: an agent's page loading an iframe would hang).
 fn refused(m: &Message) -> Option<Message> {
@@ -133,7 +133,7 @@ fn refused(m: &Message) -> Option<Message> {
     if matches!(v["method"].as_str()?, "Browser.getVersion" | "Runtime.runIfWaitingForDebugger") {
         return None;
     }
-    let message = "Nand is in a live view on this browser (a handoff), so agents' commands wait until he is done; retry in a minute";
+    let message = "Your user is in a live view on this browser (a handoff), so agents' commands wait until they are done; retry in a minute";
     let mut no = json!({ "id": v.get("id")?, "error": { "code": -32000, "message": message } });
     if let Some(s) = v.get("sessionId") {
         no["sessionId"] = s.clone();

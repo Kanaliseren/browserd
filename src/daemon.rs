@@ -518,7 +518,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
         let repeat = current.is_some();
         if let Some(h) = current {
             if h.target.is_none() || h.target != target {
-                bail!("Nand is already handling another handoff on this profile ({}); retry in a minute", h.reason);
+                bail!("Your user is already handling another handoff on this profile ({}); retry in a minute", h.reason);
             }
         } else {
             // A fresh x11vnc, so no viewer of an earlier handoff stays connected to this screen.

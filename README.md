@@ -1,14 +1,23 @@
 # browserd (`bx`)
 
-Signed-in browsers on riz-server for every agent (Claude Code, Codex, T3 threads). Real Google Chrome, headful on its own Xvfb display, on persistent profiles; agents drive it with [`agent-browser`](https://github.com/vercel-labs/agent-browser) over CDP through `bx ab`. When a page needs a human (bot check, login, 2FA, passkey), `bx handoff` gives Nand a tailnet-only live view (noVNC) and `bx wait` resumes when he presses Done.
+Signed-in browsers for AI coding agents (Claude Code, Codex, T3 Code) on a Linux server. Real Google Chrome, headful on its own virtual display, on persistent profiles that stay signed in and pass bot checks (Cloudflare, Meta, LinkedIn, Google). Agents drive it with [`agent-browser`](https://github.com/vercel-labs/agent-browser) through `bx ab`. They sign in themselves and ask you for logins and 2FA codes in the chat (T3 Code's `request_secret`). When a page needs a human (a CAPTCHA), `bx handoff` gives you a tailnet-only live view (noVNC) and the agent continues when you press Done.
 
-How agents use it: [skill/browser/SKILL.md](skill/browser/SKILL.md) (installed as the `browser` skill for Claude and Codex).
+How agents use it: [skill/browser/SKILL.md](skill/browser/SKILL.md), installed as the `browser` skill for Claude Code and Codex.
+
+## Install
+Debian or Ubuntu on x86_64, an always-on server, Node.js 22+, and [Tailscale](https://tailscale.com) for live views:
+```bash
+curl -fsSL https://github.com/Kanaliseren/browserd/releases/latest/download/install.sh | bash
+```
+It installs the apt packages it needs (Xvfb, x11vnc, noVNC, Chrome's libraries; asks for sudo once), Google Chrome under `~/.local/opt`, agent-browser, `bx` in `~/.local/bin`, the skill, and user services. It ends with the one-time Tailscale step for live views.
+
+Updates: a daily timer runs `bx update`, which installs the latest release when no browser is open (it restarts the service). Run `bx update` yourself any time. Chrome updates weekly, after the new build passes the bench.
 
 ## Why it passes bot checks
 Measured here, not assumed ([bench/RESULTS.md](bench/RESULTS.md)). What decides it is how Chrome is launched:
 1. Headful (Xvfb), never headless.
 2. No `--enable-automation`; `--disable-blink-features=AutomationControlled`.
-3. Timezone matching the exit IP (`TZ=Europe/Amsterdam`; the server's UTC fails Cloudflare).
+3. Timezone matching the exit IP (`BX_TZ`, default `Europe/Amsterdam`; a server's UTC fails Cloudflare).
 
 The CDP client doesn't matter on the benched sites (Stagehand and agent-browser pass despite `Runtime.enable`).
 
@@ -21,15 +30,17 @@ The CDP client doesn't matter on the benched sites (Stagehand and agent-browser 
 | `src/secrets.rs` | `bx secret`, `bx totp`: 0600 TOML files in `~/.config/browserd/secrets` |
 | `sites/` | One file per site case |
 | `bench/probe/` | Python engine-comparison matrix (Patchright, Camoufox, nodriver, Playwright); diagnostics only |
-| `ops/` | systemd unit, Chrome updater + weekly timer |
+| `ops/` | systemd units: the service, the Chrome updater (weekly), `bx update` (daily) |
+| `install.sh` | Install and update from a release (also what `bx update` runs) |
 
-## Install / operate
+## Develop
+The maintainer's setup runs from a checkout (agents working on it: [AGENTS.md](AGENTS.md)):
 ```bash
 cargo install --path . --root ~/.local          # -> ~/.local/bin/bx
 ln -sf ~/agent-browser/ops/browserd.service ~/.config/systemd/user/
-# Who may open live views. Required on a tagged node (riz-server is tag:riz-server, so it has no owner login):
+# Who may open live views. Required on a tagged node (it has no owner login):
 mkdir -p ~/.config/systemd/user/browserd.service.d
-printf '[Service]\nEnvironment=BX_LIVE_USER=Kanaliseren@github\n' > ~/.config/systemd/user/browserd.service.d/live-user.conf
+printf '[Service]\nEnvironment=BX_LIVE_USER=<you>@github\n' > ~/.config/systemd/user/browserd.service.d/live-user.conf
 systemctl --user enable --now browserd
 tailscale serve --bg --https=8446 http://127.0.0.1:7651   # live view, tailnet only
 ln -sfn ~/agent-browser/skill/browser ~/.agents/skills/browser
@@ -39,13 +50,16 @@ systemctl --user enable --now update-chrome.timer  # weekly; benches the new Chr
 ```
 Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked in `~/.local/opt/chrome-versions/<ver>`, with `~/.local/opt/google-chrome` a symlink to the current one (or `BX_CHROME`). Browsers pick up a new Chrome when they next launch.
 
-Settings (env on the service): `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_HANDOFF_MIN` (30), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_LIVE_URL`, `BX_LIVE_USER`, `BX_CHROME`.
+Settings: env on the service, in a drop-in like `~/.config/systemd/user/browserd.service.d/*.conf`: `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_HANDOFF_MIN` (30), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_LIVE_URL`, `BX_LIVE_USER`, `BX_CHROME`.
 
 Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), Chrome logs in `…/browserd/logs`, bench rows in `…/browserd/bench.jsonl`, secrets in `~/.config/browserd/secrets` (0600).
 
 ## Known limits
-- Stored logins filled with `"$(bx secret get …)"` pass through `bx`'s and agent-browser's arguments, which other local users can read in `/proc` (Nand accepted agents seeing logins).
+- Stored logins filled with `"$(bx secret get …)"` pass through `bx`'s and agent-browser's arguments, which other local users can read in `/proc` (agents may read stored logins by design).
 - Chrome's CDP port, the X displays and 127.0.0.1:7651 are reachable by other local users on this host. Fine while only trusted users have shells here. x11vnc listens only on a unix socket during a handoff. Over the tailnet, a live view needs Tailscale's login header matching the machine owner (`BX_LIVE_USER`); proxied requests without it (tagged devices, the node itself) are refused.
 - No GPU: WebGL is SwiftShader (software). The iGPU works via `/dev/dri` (bench/RESULTS.md) if a site needs real WebGL.
-- One rule keeps Nand's screen and keystrokes his during a handoff: while his live view is connected, every agent's command on that profile gets "Nand is in a live view ...; retry in a minute" (agent-browser can't wait longer than 5-8 s, so the relay refuses instead of holding). The live page pauses while hidden or after 2 min without his input, and the service drops a viewer silent for 60 s, so a forgotten one doesn't block agents. Agents run while no view is connected and may cover his window; when his view connects, the window he last had (the handoff tab, its sign-in popup or file picker at first) goes back on top. Pages that take focus by themselves while he watches (a timer's alert) are not stopped.
-- No window manager. `bx ab` reaches Chrome through a relay in the service that opens every tab an agent creates in its own window (Chrome only draws each window's front tab); Nand's ctrl+T and pages' popups stay in their window. OAuth popups open as separate windows; add a bench case when one breaks.
+- One rule keeps the user's screen and keystrokes theirs during a handoff: while their live view is connected, every agent's command on that profile gets "Your user is in a live view ...; retry in a minute" (agent-browser can't wait longer than 5-8 s, so the relay refuses instead of holding). The live page pauses while hidden or after 2 min without their input, and the service drops a viewer silent for 60 s, so a forgotten one doesn't block agents. Agents run while no view is connected and may cover their window; when their view connects, the window they last had (the handoff tab, its sign-in popup or file picker at first) goes back on top. Pages that take focus by themselves while they watch (a timer's alert) are not stopped.
+- No window manager. `bx ab` reaches Chrome through a relay in the service that opens every tab an agent creates in its own window (Chrome only draws each window's front tab); The user's ctrl+T and pages' popups stay in their window. OAuth popups open as separate windows; add a bench case when one breaks.
+
+## License
+[AGPL-3.0](LICENSE). Use and change it freely; if you distribute it or offer it as a service, publish your source under the same license.

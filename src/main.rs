@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[derive(Parser)]
-#[command(name = "bx", about = "Signed-in browsers for agents. Drive them with `bx ab -s <session> -- <agent-browser args>`.")]
+#[command(name = "bx", version, about = "Signed-in browsers for agents. Drive them with `bx ab -s <session> -- <agent-browser args>`.")]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -99,6 +99,8 @@ enum Cmd {
     /// Stored logins.
     #[command(subcommand)]
     Secret(SecretCmd),
+    /// Install the latest release (only while no browser is open: it restarts the service).
+    Update,
     /// Current 2FA code for a stored login with a `totp` field.
     Totp {
         name: String,
@@ -245,6 +247,12 @@ async fn run() -> Result<()> {
                 }
             };
             json!({ "saved": path, "bytes": png.len() })
+        }
+        Cmd::Update => {
+            // The release's own install.sh does the work, so installing and updating stay one path.
+            let url = "https://github.com/Kanaliseren/browserd/releases/latest/download/install.sh";
+            let status = std::process::Command::new("bash").args(["-c", &format!("set -o pipefail; curl -fsSL {url} | bash")]).status()?;
+            std::process::exit(status.code().unwrap_or(1));
         }
         Cmd::Totp { name, check: None } => {
             println!("{}", secrets::totp(&name)?);

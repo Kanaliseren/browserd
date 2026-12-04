@@ -35,7 +35,7 @@ VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
 handoff_of() { local r; r=$($BX handoff -p $P -s "$1"); ID=$(jq -r .id <<<"$r"); TOKEN=$(jq -r .url <<<"$r" | sed 's|.*/live/||'); note_vnc; }
 watch_on() { node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1; }
 watch_off() { kill $VW 2>/dev/null; wait $VW 2>/dev/null; sleep 0.5; }
-held() { [[ $("$@" 2>&1) == *"Nand is in a live view"* ]]; }
+held() { [[ $("$@" 2>&1) == *"is in a live view"* ]]; }
 abc=abcdefghijklmnopqrstuvwxyz0123456789
 handoff_of web-a0000001
 # Agents run while no live view is connected; when his connects, his tab is back on top.
@@ -62,7 +62,7 @@ watch_on; python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
 watch_off; must $BX ab -p $P -s web-b0000001 -- click body   # after he leaves, agents work again
 # His real live page, in a browser: agents are held while it's shown, not while it's hidden behind
 # another tab (paused), and held again once it's shown.
-V="$BX ab -p viewer -s web-v0000001 --"; gate() { $BX ab -p $P -s web-b0000001 -- eval 1 2>&1 | grep -c "Nand is in a live view"; }
+V="$BX ab -p viewer -s web-v0000001 --"; gate() { $BX ab -p $P -s web-b0000001 -- eval 1 2>&1 | grep -c "is in a live view"; }
 must $V open "http://127.0.0.1:$LIVE/live/$TOKEN"; sleep 3; shown=$(gate)
 VT=$($V tab list --json | jq -r '.data.tabs[] | select(.url | test("/live/")) | .tabId')
 must $V eval "document.body.insertAdjacentHTML('beforeend', '<a id=away target=_blank href=about:blank>away</a>')"

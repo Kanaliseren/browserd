@@ -1,0 +1,27 @@
+# Push a tag like v0.2.0 (matching Cargo.toml's version) to publish a release that install.sh and
+# `bx update` pick up.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    # The oldest supported runner, so the binary's glibc floor stays low (Ubuntu 22.04, Debian 12).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version matches the tag
+        run: test "v$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" = "$GITHUB_REF_NAME"
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --release && cargo build --release
+      - name: Package
+        run: |
+          mkdir -p dist/app
+          cp target/release/bx dist/
+          cp -r skill ops sites README.md LICENSE dist/app/
+          tar -czf browserd-x86_64-linux.tar.gz -C dist .
+      - run: gh release create "$GITHUB_REF_NAME" browserd-x86_64-linux.tar.gz install.sh --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

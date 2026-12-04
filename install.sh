@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Installs or updates browserd (`bx`) for the current user on Debian/Ubuntu x86_64:
+#   curl -fsSL https://github.com/Kanaliseren/browserd/releases/latest/download/install.sh | bash
+# `bx update` runs this again. Updating restarts the service, which closes every browser, so an
+# update waits until none is open. Needs sudo only the first time (apt packages).
+set -euo pipefail
+REPO=Kanaliseren/browserd
+# The agent-browser release bx is tested with (bx reads its session files).
+AB_VERSION=0.45.0
+APP=~/.local/share/browserd/app
+BIN=~/.local/bin
+UNITS=~/.config/systemd/user
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+die() { echo "browserd: $*" >&2; exit 1; }
+
+[ "$(uname -sm)" = "Linux x86_64" ] || die "needs Linux on x86_64 (Google Chrome for Linux is x86_64 only)"
+command -v apt-get >/dev/null || die "needs a Debian or Ubuntu system (apt)"
+mkdir -p "$BIN" "$UNITS" ~/.local/opt/chrome-versions
+export PATH="$BIN:$PATH"
+
+latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" | sed 's|.*/tag/v||')
+[[ $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "could not find the latest release (got '$latest')"
+installed=$(bx --version 2>/dev/null | cut -d' ' -f2 || true)
+if [ "$installed" = "$latest" ] && [ -d "$APP" ]; then echo "browserd $latest is up to date"; exit 0; fi
+running=0
+if systemctl --user is-active -q browserd 2>/dev/null; then
+  running=1
+  list=$(bx list 2>/dev/null | tr -d ' \n' || true)
+  [[ $list == *'"running":[]'* ]] || { echo "browserd: browsers are open; not updating now (they close after 30 min idle)"; exit 0; }
+fi
+say "Installing browserd $latest${installed:+ (was $installed)}"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+# System packages: a virtual display, VNC for live views, and (first install) Chrome's libraries.
+pkgs="xvfb x11vnc novnc curl"
+if [ ! -e ~/.local/opt/google-chrome ]; then
+  curl -fsSLo "$tmp/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+  pkgs="$pkgs $(dpkg-deb -f "$tmp/chrome.deb" Depends | tr ',' '\n' | sed 's/|.*//; s/(.*)//; s/ //g' | grep -v '^$' | tr '\n' ' ')"
+fi
+missing=$(for p in $pkgs; do dpkg-query -W -f='${Status}' "$p" 2>/dev/null | grep -q 'ok installed' || echo "$p"; done)
+if [ -n "$missing" ]; then
+  say "Installing packages (sudo): $(echo $missing)"
+  sudo apt-get update -qq && sudo apt-get install -y -qq $missing
+fi
+
+# agent-browser, which agents drive the browser with.
+if [ "$(agent-browser --version 2>/dev/null | cut -d' ' -f2)" != "$AB_VERSION" ]; then
+  node_major=$(node --version 2>/dev/null | sed 's/^v//; s/\..*//' || true)
+  [ "${node_major:-0}" -ge 22 ] && command -v npm >/dev/null || die "needs Node.js 22 or newer with npm, for agent-browser (https://nodejs.org/en/download)"
+  say "Installing agent-browser $AB_VERSION"
+  npm install -g --silent --prefix ~/.local "agent-browser@$AB_VERSION"
+fi
+
+# Google Chrome, unpacked without sudo; later updates come from the weekly timer, after a bench.
+if [ -e "$tmp/chrome.deb" ]; then
+  dpkg-deb -x "$tmp/chrome.deb" "$tmp/chrome"
+  v=$("$tmp/chrome/opt/google/chrome/chrome" --version | tr -cd '0-9.')
+  mv "$tmp/chrome" ~/.local/opt/chrome-versions/"$v"
+  ln -sfn ~/.local/opt/chrome-versions/"$v" ~/.local/opt/google-chrome
+  say "Installed Google Chrome $v"
+fi
+
+# bx, and the skill, site cases and units it ships with.
+curl -fsSLo "$tmp/b.tar.gz" "https://github.com/$REPO/releases/download/v$latest/browserd-x86_64-linux.tar.gz"
+mkdir "$tmp/b" && tar -xzf "$tmp/b.tar.gz" -C "$tmp/b"
+install -m 755 "$tmp/b/bx" "$BIN/bx.new" && mv -f "$BIN/bx.new" "$BIN/bx"
+rm -rf "$APP.old"; [ -d "$APP" ] && mv "$APP" "$APP.old"
+mkdir -p "$(dirname "$APP")" && mv "$tmp/b/app" "$APP" && rm -rf "$APP.old"
+for u in browserd.service update-chrome.service update-chrome.timer browserd-update.service browserd-update.timer; do
+  sed "s|%h/agent-browser|%h/.local/share/browserd/app|g" "$APP/ops/$u" > "$UNITS/$u"
+done
+for d in ~/.claude/skills ~/.agents/skills; do mkdir -p "$d" && ln -sfn "$APP/skill/browser" "$d/browser"; done
+
+# Services: user services that keep running after logout.
+loginctl enable-linger "$USER" 2>/dev/null || echo "note: run 'sudo loginctl enable-linger $USER' so browserd keeps running after you log out"
+systemctl --user daemon-reload
+systemctl --user enable -q --now update-chrome.timer browserd-update.timer
+if [ "$running" = 1 ]; then systemctl --user restart browserd; else systemctl --user enable -q --now browserd; fi
+say "browserd $latest is running. Agents find it through the 'browser' skill."
+
+if [ -z "$installed" ]; then
+  cat <<'EOF'
+
+Live views (for CAPTCHAs and logins only you can do) are reached over Tailscale:
+  sudo tailscale serve --bg --https=8446 http://127.0.0.1:7651
+If this machine is a tagged Tailscale node, also tell browserd who may open them:
+  mkdir -p ~/.config/systemd/user/browserd.service.d
+  printf '[Service]\nEnvironment=BX_LIVE_USER=<you>@github\n' > ~/.config/systemd/user/browserd.service.d/live-user.conf
+  systemctl --user daemon-reload && systemctl --user restart browserd
+Not in the Netherlands? Set BX_TZ to your timezone the same way (e.g. Europe/Berlin):
+sites check whether the browser's timezone matches your IP.
+EOF
+fi
