@@ -167,7 +167,7 @@ async fn tailscale_self() -> Option<Value> {
 /// a link Nand can't open would leave the agent waiting on nothing.
 async fn live_base() -> Option<String> {
     if let Ok(b) = std::env::var("BX_LIVE_URL") {
-        return Some(b);
+        return Some(b.trim_end_matches('/').to_string()); // links append `/live/...`
     }
     let port = env_num("BX_LIVE_HTTPS_PORT", 8446);
     let host = tailscale_self().await?["Self"]["DNSName"].as_str()?.trim_end_matches('.').to_string();
@@ -305,6 +305,21 @@ async fn with_live<T>(app: &App, profile: &str, f: impl AsyncFnOnce(&mut Live) -
     let s = tokio::spawn(async move { ensure(&a, &p).await }).await.map_err(|e| anyhow!("launch task failed: {e}"))??;
     let mut guard = s.lock().await;
     let live = guard.as_mut().context("the browser was stopped meanwhile; retry")?;
+    live.touched = Instant::now();
+    f(live).await
+}
+
+/// Like `with_live`, for a browser that must already be running (a handoff shows a page an agent
+/// opened; starting Chrome for it would only leave a browser behind).
+async fn with_running<T>(app: &App, profile: &str, f: impl AsyncFnOnce(&mut Live) -> Result<T>) -> Result<T> {
+    valid(profile)?;
+    let stopped = || anyhow!("profile `{profile}` isn't running, so it has no page to hand off; open one first (`bx ab -p {profile} -s <session> -- open <url>`)");
+    let s = existing(app, profile).ok_or_else(stopped)?;
+    let mut guard = s.lock().await;
+    let live = guard.as_mut().ok_or_else(stopped)?;
+    if !live.browser.alive() {
+        return Err(stopped()); // the reaper replaces it; nothing of the agent's survived
+    }
     live.touched = Instant::now();
     f(live).await
 }
@@ -482,7 +497,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
         return reply(Err(anyhow!("no live-view address: tailscale isn't answering; retry in a minute (or set BX_LIVE_URL)")));
     };
     let run_dir = app.run_dir.clone();
-    let res = with_live(&app, &r.profile, async |live| {
+    let res = with_running(&app, &r.profile, async |live| {
         let pages = live.browser.cdp.pages().await?;
         let target = match (&r.target, &r.url) {
             (Some(t), _) if pages.iter().any(|p| p["targetId"] == t.as_str()) => Some(t.clone()),
@@ -507,7 +522,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
         let start = match (&target, repeat) {
             (Some(t), false) => {
                 let family = lineage(&live.browser.cdp, &pages, t).await;
-                let first = bring_front(&live.browser.cdp, &family).await?;
+                let first = bring_front(&live.browser.cdp, &family, live.browser.display).await?;
                 Some((family, first))
             }
             _ => None,
@@ -566,15 +581,29 @@ async fn lineage(cdp: &crate::cdp::Cdp, pages: &[Value], root: &str) -> Vec<Stri
 const IN_FRONT: &str = "document.visibilityState === 'visible' && document.hasFocus()";
 
 /// Leaves the screen alone if one of `family` is already in front (an agent's sign-in popup must
-/// stay above its opener); otherwise raises the tab, then its popups above it. Returns the one
-/// Nand starts on.
-async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String]) -> Result<String> {
+/// stay above its opener); otherwise raises the tab, then its popups above it, and then a Chrome
+/// dialog of theirs that had the keyboard (a file picker the agent opened). Returns the one Nand
+/// starts on.
+async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String], display: u32) -> Result<String> {
     let fronts = futures_util::future::join_all(family.iter().map(|t| cdp.eval(t, IN_FRONT, Duration::from_millis(300)))).await;
     if let Some((t, _)) = family.iter().zip(&fronts).find(|(_, r)| r.as_ref().is_ok_and(|v| *v == true)) {
         return Ok(t.clone());
     }
+    let before = crate::browser::x_focus(display).await;
     for t in family {
         cdp.call("Target.activateTarget", json!({ "targetId": t }), None).await?;
+    }
+    if let Some((dialog, owner)) = before.filter(|(top, owner)| top != owner) {
+        // Chrome moves the keyboard to the raised window shortly after.
+        for _ in 0..10 {
+            match crate::browser::x_focus(display).await {
+                Some((_, now)) if now == owner => {
+                    crate::browser::x_raise(display, dialog).await;
+                    break;
+                }
+                _ => tokio::time::sleep(Duration::from_millis(30)).await,
+            }
+        }
     }
     Ok(family.last().cloned().unwrap_or_default())
 }
@@ -755,8 +784,9 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                                 let new = shown
                                     .iter()
                                     // Until one window of his is known (a start tab whose page never had
-                                    // focus: a passkey or auth prompt), the start tabs may claim one too.
-                                    .filter(|(t, _)| f.his_x.is_empty() || !f.start.contains(t))
+                                    // focus: a passkey or auth prompt), the tab he starts on may claim one
+                                    // too (`bring_front` raised it last); never its covered opener.
+                                    .filter(|(t, _)| (f.his_x.is_empty() && *t == f.last) || !f.start.contains(t))
                                     .filter_map(|(_, w)| *w)
                                     .find(|w| !f.his_x.values().any(|v| v == w));
                                 match (f.his_x.get(&x).copied(), new) {

@@ -24,6 +24,7 @@ expect() { local got; sleep "$2"; got=$(front); if [[ $got == *"$3"* ]]; then ec
 must() { "$@" >/dev/null 2>&1 || { echo "FAIL  agent action failed: ${*: -2}"; fails=$((fails+1)); }; }
 agent_tab() { must $BX ab -p $P -s "web-$(openssl rand -hex 4)" -- open "$1"; }
 $BX ab -p $P -s web-a0000001 -- open https://example.com/ >/dev/null 2>&1; PORT=$($BX port -p $P)
+export XDISPLAY=$($BX start -p $P | jq -r .display)   # front.mjs asks X which window has the keyboard
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc
 must $BX ab -p $P -s web-b0000001 -- open https://example.net/; expect "agent tab during handoff -> handoff tab" 1.5 example.com
 T=$($BX ab -p $P -s web-b0000001 -- tab list --json | jq -r '.data.tabs[] | select(.active) | .tabId')
@@ -86,6 +87,8 @@ $BX handoff -p $P --cancel --id "$ID" >/dev/null
 $BX stop -p bare >/dev/null 2>&1
 $BX handoff -p bare >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } \
   || { [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" = 0 ] && echo "ok    handoff needs a tab, and starts nothing without one" || { echo "FAIL  bare handoff started a browser"; fails=$((fails+1)); }; }
+$BX handoff -p bare --url example.org >/dev/null 2>&1 || [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" != 0 ] \
+  && { echo "FAIL  handoff --url on a stopped profile started it or passed"; fails=$((fails+1)); } || echo "ok    handoff --url on a stopped profile fails without starting it"
 $BX check -p bare -s web-x >/dev/null 2>&1 || [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" != 0 ] \
   && { echo "FAIL  check -s on a stopped profile started it or passed"; fails=$((fails+1)); } || echo "ok    check -s on a stopped profile fails without starting it"
 $BX handoff -p $P -s web-typo0001 >/dev/null 2>&1 && { echo "FAIL  handoff on a session with no page was accepted"; fails=$((fails+1)); } || echo "ok    handoff refuses a session with no page (typo)"
@@ -106,6 +109,23 @@ must $BX ab -p $P -s web-a0000006 -- click '#terms'; agent_tab https://example.n
 ID=$($BX handoff -p $P -s web-a0000006 | jq -r .id); note_vnc; expect "handoff lands on the agent's page, not its new-tab link" 1 example.com/captcha
 must $BX ab -p $P -s web-a0000006 -- tab close; sleep 1.5
 st=$($BX wait -p $P --id "$ID" --timeout 2 | jq -r .handoff); [ "$st" = cancelled ] && echo "ok    closing it cancels, though its new-tab link is still open" || { echo "FAIL  handoff after closing the agent's tab (its new-tab link open): $st"; fails=$((fails+1)); $BX handoff -p $P --cancel --id "$ID" >/dev/null; }
+# An agent's sign-in popup whose page has no keyboard at handoff (a dialog, a passkey prompt): the
+# popup, not its covered opener, is the window he starts in and gets back.
+must $BX ab -p $P -s web-a0000008 -- open https://example.com/opener2
+must $BX ab -p $P -s web-a0000008 -- eval "document.body.innerHTML = '<button id=go>sign in</button>'; go.onclick = () => window.open('https://example.org/auth2', 'auth2', 'popup')"
+must $BX ab -p $P -s web-a0000008 -- click '#go'; sleep 1
+node $H/front.mjs "$PORT" eval example.org/auth2 "document.title = 'auth-popup'; setTimeout(() => confirm('x'), 100), 1" >/dev/null
+agent_tab https://example.net/cover2; sleep 1
+ID=$($BX handoff -p $P -s web-a0000008 | jq -r .id); note_vnc; sleep 1
+agent_tab https://example.net/after2; expect "agent's popup with a dialog at handoff stays on top of its opener" 1.5 auth-popup
+$BX handoff -p $P --cancel --id "$ID" >/dev/null
+# An agent opened a file picker, then hands off: the picker must stay his to type into.
+must $BX ab -p $P -s web-a0000007 -- open https://example.org/upload
+node $H/front.mjs "$PORT" openpick example.org/upload; sleep 1.5
+ID=$($BX handoff -p $P -s web-a0000007 | jq -r .id); note_vnc; sleep 1
+python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
+[ "$(node $H/front.mjs "$PORT" picked example.org/upload)" = hostname ] && echo "ok    handoff on an agent's open file picker keeps it his" || { echo "FAIL  handoff buried the agent's file picker"; fails=$((fails+1)); }
+$BX handoff -p $P --cancel --id "$ID" >/dev/null
 must $BX ab -p $P -s web-a0000005 -- open https://example.com/opener
 must $BX ab -p $P -s web-a0000005 -- eval "document.body.innerHTML = '<button id=go>sign in</button>'; go.onclick = () => window.open('https://example.org/oauth', 'auth', 'popup')"
 must $BX ab -p $P -s web-a0000005 -- click '#go'; agent_tab https://example.net/other2; sleep 1

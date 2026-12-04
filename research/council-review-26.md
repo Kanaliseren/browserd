@@ -22,3 +22,6 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 
 ## Results
+Astra 8: (1) a handoff on an agent's open file picker raised its window over the picker: `bring_front` now notes a Chrome dialog holding the keyboard and, once its owner window has the keyboard after the raise, puts the dialog back on top with the keyboard (harness "handoff on an agent's open file picker keeps it his"). (2) a trailing slash in BX_LIVE_URL made //live links: trimmed. (3) `handoff --url` on a stopped profile started Chrome: handoff now runs only on a running browser (`with_running`); harness case. (4) the harness's front check counted a covered window's tab as in front when no page had the keyboard: front.mjs now asks X which window has it (`xname.py`, tabs told apart by a title token). (5) a misspelled `bx bench` name was skipped silently: refused.
+Opus 8: r25's start-tab guess let the covered opener claim the window, so the next agent tab raised the opener over his popup (3/3 when the popup's page has no keyboard at handoff). Fixed as proposed: only the tab he starts on (`last`) may claim while none of his windows is known. Harness "agent's popup with a dialog at handoff stays on top of its opener" (with the X oracle).
+Results: a8cfd67 fails 4 (the new cases); new build 0 failures in 2 runs (35 checks). Deployed; google-signin bench passes.

@@ -51,6 +51,9 @@ pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool, list: bool) ->
         }
         cases.push((name, case));
     }
+    // A misspelled name must not vanish behind the ones that matched.
+    let unknown: Vec<_> = names.iter().filter(|n| !cases.iter().any(|(c, _)| c == *n) && !dir.join(format!("{n}.toml")).exists()).collect();
+    anyhow::ensure!(unknown.is_empty(), "no such case: {unknown:?} (see `bx bench --list`)");
     cases.sort_by(|a, b| a.0.cmp(&b.0));
     anyhow::ensure!(!cases.is_empty(), "no matching cases in {}", dir.display());
     if list {
