@@ -19,3 +19,4 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 ## Results
 Opus 9.5: round 19 holds (harness 19/19 twice). Cheap fix applied: a ctrl+T tab the sweep adopted first never became `last`, so Nand was pulled back from it; event handler and sweep now share `Front::adopt` (family + last).
+Sol 9: switching to his other tab and pausing after ctrl+L snapped back (no page has focus while the address bar does, which the sweep read as a takeover). Fixed: when none of his tabs has focus, it is a takeover only if another tab has it; with no page focused he is in Chrome's UI and the screen is left alone. Harness: keys.py takes any combo and "pause"; "switch to his other tab, then type in its address bar" (fails on 91306c7, passes twice).

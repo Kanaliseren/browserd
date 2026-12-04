@@ -678,11 +678,19 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
             }
             if !intruder {
                 // Visible isn't enough: another window can be visible beside his and hold the keyboard.
-                let checks = family.iter().map(|t| c.eval(t, IN_FRONT, Duration::from_millis(300)));
-                let fronts = futures_util::future::join_all(checks).await;
-                match family.iter().zip(fronts).find(|(_, r)| r.as_ref().is_ok_and(|v| *v == true)) {
-                    Some((t, _)) => f.lock().unwrap().last = t.clone(),
-                    None => intruder = true,
+                let has_focus = async |tabs: Vec<String>| {
+                    let checks = tabs.iter().map(|t| c.eval(t, IN_FRONT, Duration::from_millis(300)));
+                    let fronts = futures_util::future::join_all(checks).await;
+                    tabs.into_iter().zip(fronts).find(|(_, r)| r.as_ref().is_ok_and(|v| *v == true)).map(|(t, _)| t)
+                };
+                match has_focus(family.clone()).await {
+                    Some(t) => f.lock().unwrap().last = t,
+                    // No page of his has the keyboard: another tab took it, or he is in Chrome's own
+                    // UI (the address bar, a menu), where no page has it. Only the first is a takeover.
+                    None => {
+                        let others = pages.iter().filter_map(|p| p["targetId"].as_str()).filter(|t| !family.iter().any(|f| f == t));
+                        intruder = has_focus(others.map(String::from).collect()).await.is_some();
+                    }
                 }
             }
             if intruder && on(&a) {

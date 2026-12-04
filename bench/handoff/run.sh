@@ -31,6 +31,7 @@ VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
 python3 $H/keys.py "$VNC" ctrl+t;                     expect "Nand ctrl+T stays in front" 1.5 chrome://newtab
 agent_tab https://example.edu/;                       expect "agent tab -> Nand's new tab" 1.5 chrome://newtab
 python3 $H/keys.py "$VNC" ctrl+t 'example.org/typed\n'; expect "ctrl+T and a typed URL at once" 2.5 example.org/typed
+python3 $H/keys.py "$VNC" ctrl+shift+tab ctrl+l pause 'example.org/switched\n'; expect "switch to his other tab, then type in its address bar" 2.5 example.org/switched
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
 node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in front" 1 example.org/popup
