@@ -43,7 +43,7 @@ params = { query = "nike", country = "NL" }   # defaults; {{query}} as is (a who
 
 [[step]]
 what = "search results: active ads for the keyword in the country"   # the intent a repair keeps
-ab = ["open", "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country={{country}}&q={{query:url}}"]
+ab = ["open", "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country={{country:url}}&q={{query:url}}"]
 
 [[step]]
 what = "the first ad cards have loaded"
@@ -68,7 +68,7 @@ ab = ["scroll", "down", "20000"]
 what = "wait until more ads show (times out at the end of the list)"   # would end the run early
 ab = ["wait", "--fn", "document.querySelectorAll('…').length > window.bxCount", "--timeout", "8000"]
 optional = true                   # a failing step ends the run, unless it may not apply (this wait at the end,
-                                  # a "Show more" button that comes and goes, a cookie banner)
+                                  # a "Show more" button that comes and goes, a next-page link gone on the last page, a cookie banner)
 
 [extract.schema]                  # JSON Schema for one item; make it strict, so garbage fails
 type = "object"

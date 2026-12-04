@@ -34,7 +34,7 @@ struct Step {
     /// agent-browser arguments, as after `bx ab -s <session> --`.
     ab: Vec<String>,
     /// A step that may not apply (a cookie banner, a "Show more" button that comes and goes, a
-    /// wait that times out at a list's end): its failure is skipped. Any other failure ends the run.
+    /// next-page link gone on the last page, a wait that times out at a list's end): its failure is skipped. Any other failure ends the run.
     #[serde(default)]
     optional: bool,
 }
@@ -108,7 +108,7 @@ fn fill(s: &str, params: &BTreeMap<String, String>) -> Result<String> {
         let placeholder = after.find("}}").and_then(|j| {
             let (name, enc) = after[..j].split_once(':').unwrap_or((&after[..j], ""));
             let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-            (plain && ["", "url", "js"].contains(&enc)).then_some((name, enc, j))
+            (plain && (["", "url", "js"].contains(&enc) || params.contains_key(name))).then_some((name, enc, j))
         });
         match placeholder {
             Some((name, enc, j)) => {
@@ -119,7 +119,8 @@ fn fill(s: &str, params: &BTreeMap<String, String>) -> Result<String> {
                         _ => out.push_str(&format!("%{b:02X}")),
                     }),
                     "js" => out.push_str(&Value::from(v.as_str()).to_string()),
-                    _ => out.push_str(v),
+                    "" => out.push_str(v),
+                    _ => bail!("{{{{{name}:{enc}}}}}: unknown encoding (use {{{{{name}}}}}, {{{{{name}:url}}}} or {{{{{name}:js}}}})"),
                 }
                 rest = &after[j + 2..];
             }
@@ -133,13 +134,14 @@ fn fill(s: &str, params: &BTreeMap<String, String>) -> Result<String> {
     Ok(out)
 }
 
-/// Refs (`@e3`) are numbered per snapshot, so they mean nothing on the next run.
-fn check_args(args: &[String], at: &str) -> Result<()> {
-    anyhow::ensure!(!args.is_empty(), "{at}: `ab` is empty");
-    if let Some(r) = args.iter().find(|a| a.len() > 2 && a.starts_with("@e") && a[2..].chars().all(|c| c.is_ascii_digit())) {
+/// Refs (`@e3`) are numbered per snapshot, so they mean nothing on the next run. Checked in the
+/// recipe's own arguments: a param's value (text to type) may look like one.
+fn check_refs(template: &[String], at: &str) -> Result<()> {
+    anyhow::ensure!(!template.is_empty(), "{at}: `ab` is empty");
+    if let Some(r) = template.iter().find(|a| a.len() > 2 && a.starts_with("@e") && a[2..].chars().all(|c| c.is_ascii_digit())) {
         bail!("{at} uses the ref {r}, which changes on every page load: use a CSS selector or `find role|text|label …`");
     }
-    crate::refuse_owned(args)
+    Ok(())
 }
 
 pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit: Option<std::num::NonZeroUsize>) -> Result<Value> {
@@ -156,8 +158,9 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
     // Checked after filling, so a param's value can't add an option bx owns. bx's messages show the
     // template (what to fix in the file); agent-browser's own error follows as it gave it.
     let render = |args: &[String], at: &str| -> Result<(String, Vec<String>)> {
+        check_refs(args, at)?;
         let filled = args.iter().map(|a| fill(a, &params)).collect::<Result<Vec<_>>>()?;
-        check_args(&filled, at)?;
+        crate::refuse_owned(&filled)?;
         Ok((args.join(" "), filled))
     };
     let steps = recipe.steps.iter().enumerate().map(|(i, s)| render(&s.ab, &format!("step {}", i + 1))).collect::<Result<Vec<_>>>()?;
@@ -169,7 +172,10 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
                 None => None,
             };
             // Strict: a typo'd format would otherwise check nothing, silently.
-            let schema = jsonschema::options().should_validate_formats(true).should_ignore_unknown_formats(false).build(&x.schema).map_err(|e| anyhow::anyhow!("extract.schema is not a valid JSON Schema: {e}"))?;
+            let schema = jsonschema::options().should_validate_formats(true).should_ignore_unknown_formats(false).build(&x.schema).map_err(|e| match e.to_string() {
+                m if m.contains("Unknown format") => anyhow::anyhow!("extract.schema: {}: bx doesn't check that format; drop or change `format`", m.split(". ").next().unwrap_or(&m)),
+                m => anyhow::anyhow!("extract.schema is not a valid JSON Schema: {m}"),
+            })?;
             Some((fill(&x.js, &params)?, schema, more))
         }
         None => None,
@@ -216,10 +222,18 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         for (n, item) in batch.into_iter().enumerate() {
             // Every read is checked, repeats too: a card that reads differently later is a bug as well.
             anyhow::ensure!(item.is_object(), "extract.js must return objects, got {} at index {n}\n{}", kind(&item), repair("extract.js"));
-            let errors: Vec<String> = schema.iter_errors(&item).take(5).map(|e| format!("{} fails {}", e.instance_path(), e.schema_path())).collect();
+            // The schema path names the rule and its field (`/properties/started/format`); instance
+            // paths and extra keys can come from the page, so they're left out.
+            let errors: Vec<String> = schema
+                .iter_errors(&item)
+                .take(5)
+                .map(|e| match e.kind() {
+                    jsonschema::error::ValidationErrorKind::Required { property } => format!("missing required field {property}"),
+                    _ => format!("fails {}", e.schema_path()),
+                })
+                .collect();
             if !errors.is_empty() {
-                let fields: Vec<&String> = item.as_object().map(|o| o.keys().collect()).unwrap_or_default();
-                bail!("item {n} doesn't match extract.schema:\n  {}\nits fields: {fields:?}\n{}", errors.join("\n  "), repair("extract.js (or the schema, if the data really changed shape)"));
+                bail!("item {n} doesn't match extract.schema:\n  {}\n{}", errors.join("\n  "), repair("extract.js (or the schema, if the data really changed shape)"));
             }
             let id = match &key {
                 Some(k) => item.get(k).filter(|v| !v.is_null()).map(Value::to_string).with_context(|| format!("item {n} has no `{k}` (extract.key)\n{}", repair("extract.js")))?,
@@ -287,7 +301,8 @@ mod tests {
         assert_eq!(fill("{{q}}", &p).unwrap(), "H&M \"C++\"");
         assert_eq!(fill("?q={{q:url}}&x=1", &p).unwrap(), "?q=H%26M%20%22C%2B%2B%22&x=1");
         assert_eq!(fill("f({{q:js}})", &p).unwrap(), r#"f("H&M \"C++\"")"#);
-        assert_eq!(fill("{{ js }} {{q:sql}}", &p).unwrap(), "{{ js }} {{q:sql}}");
+        assert_eq!(fill("{{ js }} {{x:sql}}", &p).unwrap(), "{{ js }} {{x:sql}}");
         assert!(fill("{{nope}}", &p).is_err());
+        assert!(fill("{{q:ulr}}", &p).is_err());
     }
 }
