@@ -1,0 +1,60 @@
+about = "Ads in the LinkedIn Ad Library (logged out) matching a word or phrase: id, advertiser, format, text"
+params = { query = "nike" }
+
+[[step]]
+what = "the Ad Library search page"
+ab = ["open", "https://www.linkedin.com/ad-library"]
+
+[[step]]
+what = "type the query into the 'Search by a word or phrase' box"
+ab = ["type", "input[aria-label='Search by a word or phrase']", "{{query}}"]
+
+[[step]]
+what = "a key press enables the Search button (typing alone doesn't)"
+ab = ["press", "End"]
+
+[[step]]
+what = "submit the search"
+ab = ["click", "#search-form-submit"]
+
+[[step]]
+what = "the first result cards have loaded"
+ab = ["wait", "li.search-result-item"]
+
+[extract]
+key = "id"
+js = '''
+[...document.querySelectorAll("li.search-result-item")].map(li => {
+  const href = li.querySelector('a[href*="/ad-library/detail/"]')?.getAttribute("href") ?? "";
+  return {
+    id: href.match(/\/ad-library\/detail\/(\d+)/)?.[1] ?? null,
+    // Every format labels its card "<advertiser>, <format> Ad, View details"; some members' ads
+    // show no name at all: null, not "".
+    advertiser: li.querySelector('[aria-label$="View details"]')?.getAttribute("aria-label").split(", ").slice(0, -2).join(", ").trim() || null,
+    format: li.querySelector("[data-creative-type]")?.dataset.creativeType ?? null,
+    text: li.querySelector(".commentary__content")?.innerText.trim() || null,
+  };
+})
+'''
+
+[extract.more]
+# Remember the count, load more, wait until it grows (loads take 1-3 s). Now and then a "Show more"
+# button replaces scroll loading for one page; the click is skipped while it isn't there.
+ab = [
+  ["eval", "window.bxCount = document.querySelectorAll('li.search-result-item').length"],
+  ["click", "button.infinite-scroller__show-more-button--visible"],
+  ["scroll", "down", "20000"],
+  ["wait", "--fn", "document.querySelectorAll('li.search-result-item').length > window.bxCount", "--timeout", "8000"],
+]
+rounds = 300
+
+[extract.schema]
+type = "object"
+required = ["id", "advertiser", "format", "text"]
+additionalProperties = false
+
+[extract.schema.properties]
+id = { type = "string", pattern = "^[0-9]+$" }
+advertiser = { type = ["string", "null"], minLength = 1 }
+format = { type = "string", pattern = "^[A-Z0-9_]+$" }
+text = { type = ["string", "null"] }

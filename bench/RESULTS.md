@@ -91,3 +91,16 @@ Nand asked for a pass that only deletes handoff and focus code, toward one rule:
 ## Sign-in through the chat (2026-12-04)
 
 The skill now has agents sign in themselves: saved login, else `request_secret` in the chat, past a passkey offer via "More options", 2FA code via `request_secret`; the live view only for human checks. Tested on GitHub (not signed in before): Nand answered two chat prompts (login, authenticator code), the agent filled both and reached the dashboard. No live view. Login stored as `github` (username, password).
+
+## 2026-12-04: recipes (`bx run`)
+
+Stagehand's cached actions and typed extract, with the agent as the model. Run the way a fresh agent would, through this branch's `bx` against the running service, on profile `scratch-web-f8a7d6c5`, public pages, logged out. The saved recipes are in `recipes/`.
+
+| | Meta Ad Library (NL, active ads) | LinkedIn Ad Library (keyword) |
+|---|---|---|
+| First run: failures the agent repaired before saving | 6th platform icon (WhatsApp) failed the `enum`; an "Inactive" ad among active results had no start date; an Instagram-only advertiser has no Facebook link | `fill` left Search disabled, Enter didn't submit (`type` + a key press does); some member ads have no name; format `SPOTLIGHT_V2`; a "Show more" button every 72 results |
+| Replay, new session, no decisions, `--limit 300` | nike 300 (33 s), adidas 300 (33 s) | nike 300 (56 s), adidas 300 (41 s) |
+| No limit, small query | "hockeystick": 6; the page says ~6 | "hockeystick": 50; the page says 50 |
+| Broken, then repaired | step 2 `wait --text Bibliotheek-ID`: "step 2 of 2 … timed out" (27 s); a changed icon key: "item 1 doesn't match … unknown icon" (2 s). Fixed: 50 | step 2 selector `Search by keyword`: "step 2 of 5 … Element not found" (1.4 s); the snapshot showed the real label. Fixed: 50 |
+
+All items, unique by id, also pass the schema in python-jsonschema (0 errors in 1,206). Fixed sleeps in `extract.more` raced LinkedIn's loader (runs ended at 72–168); waiting for the item count to grow (`wait --fn … --timeout 8000`) fixed it. Each round re-reads the whole page, so huge lists slow down: uncapped Meta "hockey" (~6,300 results) had ~980 after 12 min and was stopped. Use `--limit` there.
