@@ -7,7 +7,7 @@ How agents use it: [skill/browser/SKILL.md](skill/browser/SKILL.md), installed a
 ## Install
 Debian or Ubuntu on x86_64, an always-on server, Node.js 22+, and [Tailscale](https://tailscale.com) for live views:
 ```bash
-curl -fsSL https://github.com/Kanaliseren/browserd/releases/latest/download/install.sh | bash
+curl -fsSL https://github.com/Nand-R/browserd/releases/latest/download/install.sh | bash
 ```
 It installs the apt packages it needs (Xvfb, x11vnc, noVNC, Chrome's libraries; asks for sudo once), Google Chrome under `~/.local/opt`, agent-browser, `bx` in `~/.local/bin`, the skill, and user services. It ends with the one-time Tailscale step for live views.
 

@@ -77,7 +77,7 @@ additionalProperties = false
 properties = { id = { type = "string", pattern = "^[0-9]+$" }, advertiser = { type = "string", minLength = 1 }, started = { type = "string", format = "date" } }
 ```
 
-Full examples (Meta and LinkedIn Ad Library): https://github.com/Kanaliseren/browserd/tree/main/bench/recipes
+Full examples (Meta and LinkedIn Ad Library): https://github.com/Nand-R/browserd/tree/main/bench/recipes
 
 ## Logins, 2FA, passkeys
 
@@ -116,7 +116,7 @@ The profile keeps the session afterwards, so this should be rare. Don't try to s
 
 ## A site blocks us
 
-When your user hands you a URL that fails: if a browserd checkout is here, make it a bench case and fix it so it stays fixed, following its `AGENTS.md` (case file in `sites/`, `bx bench <name>`, fix the launch, full `bx bench` passes, commit). Otherwise tell your user what `bx check` and a snapshot show, so they can report it at https://github.com/Kanaliseren/browserd/issues.
+When your user hands you a URL that fails: if a browserd checkout is here, make it a bench case and fix it so it stays fixed, following its `AGENTS.md` (case file in `sites/`, `bx bench <name>`, fix the launch, full `bx bench` passes, commit). Otherwise tell your user what `bx check` and a snapshot show, so they can report it at https://github.com/Nand-R/browserd/issues.
 
 ## Trouble
 

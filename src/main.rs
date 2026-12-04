@@ -260,7 +260,7 @@ async fn run() -> Result<()> {
         }
         Cmd::Update => {
             // The release's own install.sh does the work, so installing and updating stay one path.
-            let url = "https://github.com/Kanaliseren/browserd/releases/latest/download/install.sh";
+            let url = "https://github.com/Nand-R/browserd/releases/latest/download/install.sh";
             let status = std::process::Command::new("bash").args(["-c", &format!("set -o pipefail; curl -fsSL {url} | bash")]).status()?;
             std::process::exit(status.code().unwrap_or(1));
         }
