@@ -155,6 +155,10 @@ async fn run() -> Result<()> {
         }
         Cmd::Ab { p, session, args } => {
             use std::os::unix::process::CommandExt;
+            // Its own namespace would put the session where `bx check/handoff` can't find it.
+            if args.iter().any(|a| a == "--namespace" || a.starts_with("--namespace=")) {
+                bail!("`bx ab` doesn't take agent-browser's --namespace: sessions are already scoped by profile; drop it");
+            }
             let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
             let err = agent_browser()
                 // Chrome's own announced endpoint, not a port probe. Idle sessions detach after

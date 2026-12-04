@@ -96,7 +96,8 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
     // agent-browser ignores a refused tab switch and goes on with that tab, which stays hidden if it
     // shares a window (a link's new tab). The last one refused goes to Chrome just before the
     // agent's next message once he stops watching; Chrome's reply is dropped (the agent had one).
-    let replayed = std::sync::Mutex::new(None::<(Value, Value)>); // its (id, sessionId)
+    // Matched by id alone: an error reply (its tab closed meanwhile) carries no sessionId.
+    let replayed = std::sync::Mutex::new(None::<Value>);
     let up = async {
         let mut held = None;
         while let Some(Ok(m)) = from_agent.next().await {
@@ -112,7 +113,7 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
                     continue;
                 }
             } else if let Some(h) = held.take() {
-                *replayed.lock().unwrap() = reply_key(&h);
+                *replayed.lock().unwrap() = reply_id(&h);
                 if to_chrome.send(h).await.is_err() {
                     break;
                 }
@@ -125,7 +126,7 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
     };
     let down = async {
         while let Some(Ok(m)) = from_chrome.next().await {
-            let mine = replayed.lock().unwrap().as_ref().is_some_and(|k| reply_key(&m).as_ref() == Some(k));
+            let mine = replayed.lock().unwrap().as_ref().is_some_and(|id| reply_id(&m).as_ref() == Some(id));
             if mine {
                 *replayed.lock().unwrap() = None;
                 continue;
@@ -165,11 +166,10 @@ fn refused(m: &Message) -> Option<(Message, bool)> {
     Some((Message::text(no.to_string()), switch))
 }
 
-/// A request's or reply's (id, sessionId), which pair a reply with its request.
-fn reply_key(m: &Message) -> Option<(Value, Value)> {
+/// A request's or reply's id (ids are unique per connection).
+fn reply_id(m: &Message) -> Option<Value> {
     let Message::Text(text) = m else { return None };
-    let v: Value = serde_json::from_str(text).ok()?;
-    Some((v.get("id")?.clone(), v.get("sessionId").cloned().unwrap_or(Value::Null)))
+    serde_json::from_str::<Value>(text).ok()?.get("id").cloned()
 }
 
 /// `Target.createTarget` from an agent opens a new window instead of a tab in the focused one.
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(no(r#"{"id":12,"sessionId":"S","method":"Page.bringToFront"}"#).unwrap()["sessionId"], "S");
         assert!(refused(&Message::text(r#"{"id":14,"sessionId":"S","method":"Page.bringToFront"}"#)).unwrap().1);
         assert!(!refused(&Message::text(r#"{"id":15,"method":"Input.dispatchMouseEvent","params":{"type":"mousePressed"}}"#)).unwrap().1);
-        assert_eq!(reply_key(&Message::text(r#"{"id":12,"sessionId":"S","result":{}}"#)), Some((json!(12), json!("S"))));
+        assert_eq!(reply_id(&Message::text(r#"{"id":12,"error":{"code":-32001}}"#)), Some(json!(12)));
         assert!(no(r#"{"id":13,"method":"Runtime.evaluate","params":{"expression":"'Page.bringToFront'"}}"#).is_none());
     }
 

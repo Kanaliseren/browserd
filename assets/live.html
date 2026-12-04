@@ -42,31 +42,42 @@
   const status = document.getElementById('status');
   const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + base + '/ws';
   // Reconnects in place (a reload would lose text typed below); gives up after 5 failures in a row
-  // (the handoff ended or expired). Disconnected while the page is hidden: a connected view holds
-  // back every agent's clicks on this browser, and a hidden page takes no keys anyway.
-  let rfb, retry, live = false, failures = 0, finished = false, paused = false;
+  // (the handoff ended or expired). A connected view holds back every agent's clicks on this
+  // browser, so it pauses while the page is hidden or after 2 min without his input, and resumes
+  // when shown again or on his next click or key.
+  let rfb, retry, idle, live = false, failures = 0, finished = false, paused = '';
   const connect = () => {
-    if (document.hidden) { paused = true; return; }
+    if (document.hidden) { pause('paused while this page is hidden'); return; }
     const me = rfb = new RFB(document.getElementById('screen'), url);
     rfb.scaleViewport = true;
-    rfb.addEventListener('connect', () => { live = true; failures = 0; status.textContent = 'live'; });
+    // `me !== rfb`: a connection replaced by a resume, whose late events must not count.
+    rfb.addEventListener('connect', () => { if (me !== rfb) return; live = true; failures = 0; status.textContent = 'live'; });
     rfb.addEventListener('disconnect', () => {
-      if (me !== rfb) return; // a connection replaced after the page was hidden and shown again
+      if (me !== rfb) return;
       live = false;
       if (finished) return;
-      if (paused) { status.textContent = 'paused while this page is hidden'; return; }
+      if (paused) { status.textContent = paused; return; }
       if (++failures > 5) { status.textContent = 'disconnected (the handoff may have ended; ask the agent)'; return; }
       status.textContent = 'reconnecting…';
       retry = setTimeout(connect, 2000);
     });
   };
-  connect();
-  document.addEventListener('visibilitychange', () => {
+  const pause = (why) => {
     if (finished) return;
-    clearTimeout(retry);
-    if (document.hidden) { paused = true; try { rfb.disconnect(); } catch {} }
-    else if (paused) { paused = false; failures = 0; connect(); }
-  });
+    paused = why; live = false; clearTimeout(retry); clearTimeout(idle);
+    status.textContent = why;
+    try { rfb.disconnect(); } catch {}
+  };
+  // His input (or the page shown again): resume if paused, and restart the idle clock.
+  const active = () => {
+    if (finished) return;
+    clearTimeout(idle);
+    if (paused && !document.hidden) { paused = ''; failures = 0; clearTimeout(retry); connect(); }
+    idle = setTimeout(() => pause('paused after 2 min without input: click or type here to resume'), 120000);
+  };
+  connect(); active();
+  document.addEventListener('visibilitychange', () => document.hidden ? pause('paused while this page is hidden') : active());
+  for (const e of ['keydown', 'pointerdown', 'touchstart']) document.addEventListener(e, active, true);
   // Phones have no VNC keyboard: send typed text as key presses.
   const keysym = (ch) => { const c = ch.codePointAt(0); return c < 0x100 ? c : 0x01000000 + c; };
   document.getElementById('typer').addEventListener('submit', (e) => {
@@ -83,6 +94,7 @@
     const res = await fetch(base + '/done', { method: 'POST' }).catch(() => null);
     if (!res || !res.ok) { status.textContent = 'Done failed (link expired?). Tell the agent.'; return; }
     finished = true;
+    clearTimeout(idle);
     rfb.disconnect();
     document.body.innerHTML = '<p style="padding:24px">Thanks. The agent continues.</p>';
   });

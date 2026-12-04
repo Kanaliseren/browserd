@@ -73,8 +73,15 @@ struct App {
     closing: Arc<AtomicBool>,
 }
 
+/// `$XDG_RUNTIME_DIR/browserd`; without the variable (a cron job, `sudo -u`), systemd's per-user
+/// runtime dir it would name, so every client finds the service.
 pub fn run_dir() -> PathBuf {
-    std::env::var("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("browserd")).unwrap_or_else(|_| data_dir().join("run"))
+    use std::os::unix::fs::MetadataExt;
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).or_else(|| {
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        Some(PathBuf::from(format!("/run/user/{uid}"))).filter(|d| d.is_dir())
+    });
+    runtime.map(|d| d.join("browserd")).unwrap_or_else(|| data_dir().join("run"))
 }
 
 pub fn socket_path() -> PathBuf {
@@ -1044,8 +1051,10 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
     let _watching = Watching(watched);
     let (mut tx, mut rx) = ws.split();
     let (mut vr, mut vw) = vnc.into_split();
+    // A viewer that goes silent (a laptop asleep, a dropped network) would hold agents' clicks back
+    // until the deadline: pings every 20 s, and 60 s without a message (a pong counts) ends it.
     let up = async {
-        while let Some(Ok(m)) = rx.next().await {
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(60), rx.next()).await {
             let data = match m {
                 Message::Binary(b) => b,
                 Message::Close(_) => break,
@@ -1058,8 +1067,16 @@ async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, wat
     };
     let down = async {
         let mut buf = vec![0u8; 64 * 1024];
-        while let Ok(n) = vr.read(&mut buf).await {
-            if n == 0 || tx.send(Message::Binary(buf[..n].to_vec().into())).await.is_err() {
+        let mut ping = tokio::time::interval(Duration::from_secs(20));
+        loop {
+            let m = tokio::select! {
+                r = vr.read(&mut buf) => match r {
+                    Ok(n) if n > 0 => Message::Binary(buf[..n].to_vec().into()),
+                    _ => break,
+                },
+                _ = ping.tick() => Message::Ping(Default::default()),
+            };
+            if tx.send(m).await.is_err() {
                 break;
             }
         }

@@ -124,6 +124,20 @@ opened=$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.url | test("
   || { echo "FAIL  $opened new tabs while he types: his field '$mine'"; fails=$((fails+1)); }
 for i in $(seq $n); do $BX ab -p $P -s web-d$(printf %07d $i) -- tab close >/dev/null 2>&1; done
 must $BX ab -p $P -s web-c0000001 -- click '#t'   # after he leaves, clicks work again
+# His real live page, in a browser: clicks wait while it's shown, go through while it's hidden
+# behind another tab (paused), and wait again once it's shown.
+V="$BX ab -p viewer -s web-v0000001 --"; gate() { $BX ab -p $P -s web-c0000001 -- click '#t' 2>&1 | grep -c "Nand is typing"; }
+must $V open "http://127.0.0.1:$LIVE/live/$TOKEN"; sleep 3; shown=$(gate)
+VT=$($V tab list --json | jq -r '.data.tabs[] | select(.url | test("/live/")) | .tabId')
+must $V eval "document.body.insertAdjacentHTML('beforeend', '<a id=away target=_blank href=about:blank>away</a>')"
+must $V click '#away'; sleep 2; hidden=$(gate)
+must $V tab "$VT"; sleep 3; back=$(gate); st=$($V eval "document.getElementById('status').textContent" 2>&1)
+[ "$shown$hidden$back" = 101 ] && echo "ok    live page holds clicks while shown, not while hidden" \
+  || { echo "FAIL  live page gate shown/hidden/shown-again: $shown$hidden$back (want 101), status $st"; fails=$((fails+1)); }
+$BX stop -p viewer >/dev/null 2>&1
+# A viewer that stops answering (a laptop asleep) stops holding clicks within ~60 s.
+node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1; before=$(gate); kill -STOP $VW; sleep 65; after=$(gate); kill -9 $VW 2>/dev/null
+[ "$before$after" = 10 ] && echo "ok    a silent viewer stops holding clicks" || { echo "FAIL  silent viewer gate before/after: $before$after (want 10)"; fails=$((fails+1)); }
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
 node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in front" 1 example.org/popup
@@ -150,6 +164,7 @@ $BX handoff -p $P -s web-typo0001 >/dev/null 2>&1 && { echo "FAIL  handoff on a 
 must env AGENT_BROWSER_NAMESPACE=agent-ns $BX ab -p $P -s web-ns000001 -- open https://example.com/ns
 AGENT_BROWSER_NAMESPACE=other-ns $BX check -p $P -s web-ns000001 >/dev/null 2>&1 && echo "ok    check finds a session opened under an agent-browser namespace" \
   || { echo "FAIL  check lost a session opened under an agent-browser namespace"; fails=$((fails+1)); }
+$BX ab -p $P -s web-ns000002 -- --namespace x open https://example.com/ns2 >/dev/null 2>&1 && { echo "FAIL  bx ab accepted --namespace"; fails=$((fails+1)); } || echo "ok    bx ab refuses agent-browser's --namespace"
 n0=$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.type == "page")] | length')
 $BX check -p $P -s web-typo0002 >/dev/null 2>&1 && { echo "FAIL  check on a typo'd session was accepted"; fails=$((fails+1)); } \
   || { [ "$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.type == "page")] | length')" = "$n0" ] && echo "ok    check refuses a typo'd session without opening a tab" || { echo "FAIL  check on a typo'd session opened a tab"; fails=$((fails+1)); }; }
