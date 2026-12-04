@@ -1,0 +1,4 @@
+# Booking.com answers a fresh visit with an AWS WAF challenge (`chal_t` in the URL), then the results.
+url = "https://www.booking.com/searchresults.html?ss=Amsterdam"
+pass_js = "document.querySelectorAll('[data-testid=\"property-card\"]').length > 0"
+note = "AWS WAF challenge: Booking.com search"

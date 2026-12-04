@@ -22,6 +22,7 @@ SITES = {
     "meta-ads": "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country=NL&q=nike&search_type=keyword_unordered&media_type=all",
     "linkedin-ads": "https://www.linkedin.com/ad-library/search?keyword=nike",
     "google-atc": "https://adstransparency.google.com/?region=NL&domain=nike.com",
+    "datadome-tripadvisor": "https://www.tripadvisor.com/Restaurants-g188590-Amsterdam_North_Holland_Province.html",
 }
 
 # What a detector sees; stored with each run.
@@ -39,6 +40,7 @@ CHECK = r"""() => {
       /verify you are human|controleer of u een mens|performing security verification|beveiligingsverificatie/i.test(b))
     return 'challenge';
   if (/access denied|403 forbidden|you have been blocked/i.test(t + b.slice(0, 500))) return 'blocked';
+  if (document.querySelector('iframe[src*="captcha-delivery"]')) return 'challenge';
   if (h.includes('scrapingcourse')) return /bypassed/i.test(b) ? 'pass' : 'wait';
   if (h.includes('facebook')) {
     if (/log in|inloggen|aanmelden/i.test(t) && !/ad library|advertentiebibliotheek/i.test(t)) return 'blocked';
@@ -52,6 +54,7 @@ CHECK = r"""() => {
     if (/unusual traffic|ongebruikelijk/i.test(b)) return 'blocked';
     return document.querySelectorAll('creative-preview').length > 0 ? 'pass' : 'wait';
   }
+  if (h.includes('tripadvisor')) return document.querySelectorAll('a[href*="Restaurant_Review"]').length > 0 ? 'pass' : 'wait';
   return 'wait';
 }"""
 
