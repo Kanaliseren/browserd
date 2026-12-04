@@ -2,9 +2,9 @@
 //! in a window of its own. Chrome draws only the front tab of each window, so agents' tabs in one
 //! shared window stalled in the background (no frames: screenshots timed out, clicks took ~5 s).
 //! Alone in its window, a tab stays in front and keeps rendering even under other windows.
-//! While Nand watches a handoff, it also refuses what would raise an agent's window over his (a
-//! click, a tab switch): his screen would show that page, and after a click his keystrokes (a
-//! password, a code) would land in it.
+//! While Nand watches a handoff's live view, every agent's commands on that browser get a "retry in
+//! a minute" error: nothing an agent does (a new tab, a click, a tab switch) can cover his window
+//! or take his keystrokes. (Held instead, agent-browser gives up after 5-8 s with a confusing error.)
 
 use anyhow::Result;
 use std::sync::Arc;
@@ -21,7 +21,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 pub struct Relay {
     /// What agents connect to, in place of Chrome's own `ws_url`.
     pub ws_url: String,
-    /// Live views connected to this browser's screen; clicks are refused while above zero.
+    /// Live views connected to this browser's screen; agents' commands are refused while above zero.
     pub watched: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
@@ -93,32 +93,17 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
     let (to_agent, mut from_agent) = agent.split();
     let (mut to_chrome, mut from_chrome) = chrome.split();
     let to_agent = tokio::sync::Mutex::new(to_agent); // Chrome's replies and our refusals
-    // agent-browser ignores a refused tab switch and goes on with that tab, which stays hidden if it
-    // shares a window (a link's new tab). The last one refused goes to Chrome just before the
-    // agent's next message once he stops watching; Chrome's reply is dropped (the agent had one).
-    // Matched by id alone: an error reply (its tab closed meanwhile) carries no sessionId.
-    let replayed = std::sync::Mutex::new(None::<Value>);
     let up = async {
-        let mut held = None;
         while let Some(Ok(m)) = from_agent.next().await {
-            let watching = watched.load(Ordering::SeqCst) > 0;
-            if watching {
-                if let Some((no, switch)) = refused(&m) {
-                    if switch {
-                        held = Some(m);
-                    }
+            if watched.load(Ordering::SeqCst) > 0 {
+                if let Some(no) = refused(&m) {
                     if to_agent.lock().await.send(no).await.is_err() {
                         break;
                     }
                     continue;
                 }
-            } else if let Some(h) = held.take() {
-                *replayed.lock().unwrap() = reply_id(&h);
-                if to_chrome.send(h).await.is_err() {
-                    break;
-                }
             }
-            if to_chrome.send(own_window(m, watching)).await.is_err() {
+            if to_chrome.send(own_window(m)).await.is_err() {
                 break;
             }
         }
@@ -126,11 +111,6 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
     };
     let down = async {
         while let Some(Ok(m)) = from_chrome.next().await {
-            let mine = replayed.lock().unwrap().as_ref().is_some_and(|id| reply_id(&m).as_ref() == Some(id));
-            if mine {
-                *replayed.lock().unwrap() = None;
-                continue;
-            }
             if to_agent.lock().await.send(m).await.is_err() {
                 break;
             }
@@ -144,38 +124,25 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
     Ok(())
 }
 
-/// A click or touch that starts on a page, or a tab switch (agent-browser's `tab <ref>`, its only
-/// use of these), gets an error reply in place of reaching Chrome: each raises that page's window
-/// over his, and a click also takes the keyboard. Also says whether it was a tab switch.
-fn refused(m: &Message) -> Option<(Message, bool)> {
+/// The error reply to an agent's request while Nand watches. Two calls that show nothing still pass:
+/// agent-browser's connect check, and resuming a new frame or worker it auto-attached (paused until
+/// then: an agent's page loading an iframe would hang).
+fn refused(m: &Message) -> Option<Message> {
     let Message::Text(text) = m else { return None };
-    if !["Input.dispatch", "activateTarget", "bringToFront"].iter().any(|k| text.contains(k)) {
+    let v: Value = serde_json::from_str(text).ok()?;
+    if matches!(v["method"].as_str()?, "Browser.getVersion" | "Runtime.runIfWaitingForDebugger") {
         return None;
     }
-    let v: Value = serde_json::from_str(text).ok()?;
-    let switch = match (v["method"].as_str()?, v["params"]["type"].as_str()) {
-        ("Input.dispatchMouseEvent", Some("mousePressed")) | ("Input.dispatchTouchEvent", Some("touchStart")) => false,
-        ("Target.activateTarget" | "Page.bringToFront", _) => true,
-        _ => return None,
-    };
-    let message = "Nand is typing in a handoff on this browser, so clicks and tab switches wait until he is done; retry in a minute";
-    let mut no = json!({ "id": v["id"], "error": { "code": -32000, "message": message } });
+    let message = "Nand is in a live view on this browser (a handoff), so agents' commands wait until he is done; retry in a minute";
+    let mut no = json!({ "id": v.get("id")?, "error": { "code": -32000, "message": message } });
     if let Some(s) = v.get("sessionId") {
         no["sessionId"] = s.clone();
     }
-    Some((Message::text(no.to_string()), switch))
-}
-
-/// A request's or reply's id (ids are unique per connection).
-fn reply_id(m: &Message) -> Option<Value> {
-    let Message::Text(text) = m else { return None };
-    serde_json::from_str::<Value>(text).ok()?.get("id").cloned()
+    Some(Message::text(no.to_string()))
 }
 
 /// `Target.createTarget` from an agent opens a new window instead of a tab in the focused one.
-/// While Nand watches, it opens in the background: a new window in front would take his keyboard
-/// until the snap-back (the page still renders and reports visible).
-fn own_window(m: Message, watched: bool) -> Message {
+fn own_window(m: Message) -> Message {
     let Message::Text(text) = &m else { return m };
     if !text.contains("Target.createTarget") {
         return m;
@@ -185,9 +152,6 @@ fn own_window(m: Message, watched: bool) -> Message {
         return m;
     }
     v["params"]["newWindow"] = json!(true);
-    if watched {
-        v["params"]["background"] = json!(true);
-    }
     Message::text(v.to_string())
 }
 
@@ -197,34 +161,25 @@ mod tests {
 
     #[test]
     fn only_browser_level_create_target_is_rewritten() {
-        let out = |s: &str| match own_window(Message::text(s), false) {
+        let out = |s: &str| match own_window(Message::text(s)) {
             Message::Text(t) => serde_json::from_str::<Value>(&t).unwrap(),
             _ => unreachable!(),
         };
         assert_eq!(out(r#"{"id":1,"method":"Target.createTarget","params":{"url":"about:blank"}}"#)["params"]["newWindow"], true);
         assert_eq!(out(r#"{"id":2,"method":"Target.createTarget"}"#)["params"]["newWindow"], true);
-        assert!(out(r#"{"id":2,"method":"Target.createTarget"}"#)["params"].get("background").is_none());
-        let Message::Text(t) = own_window(Message::text(r#"{"id":5,"method":"Target.createTarget","params":{"url":"u"}}"#), true) else { unreachable!() };
-        assert_eq!(serde_json::from_str::<Value>(&t).unwrap()["params"]["background"], true);
         assert!(out(r#"{"id":3,"method":"Target.createTarget","params":{},"sessionId":"S"}"#)["params"].get("newWindow").is_none());
         assert!(out(r#"{"id":4,"method":"Runtime.evaluate","params":{"expression":"'Target.createTarget'"}}"#)["params"].get("newWindow").is_none());
     }
 
     #[test]
-    fn only_presses_and_tab_switches_are_refused() {
-        let no = |s: &str| refused(&Message::text(s)).map(|(m, _)| serde_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
-        let r = no(r#"{"id":7,"sessionId":"S","method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":1,"y":2}}"#).unwrap();
+    fn requests_are_refused_but_connect_and_resume() {
+        let no = |s: &str| refused(&Message::text(s)).map(|m| serde_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
+        let r = no(r#"{"id":7,"sessionId":"S","method":"Runtime.evaluate","params":{"expression":"1"}}"#).unwrap();
         assert_eq!((r["id"].clone(), r["sessionId"].clone()), (json!(7), json!("S")));
-        assert!(r["error"]["message"].as_str().unwrap().contains("handoff"));
-        assert!(no(r#"{"id":8,"method":"Input.dispatchTouchEvent","params":{"type":"touchStart","touchPoints":[]}}"#).is_some());
-        assert!(no(r#"{"id":9,"method":"Input.dispatchMouseEvent","params":{"type":"mouseMoved","x":1,"y":2}}"#).is_none());
-        assert!(no(r#"{"id":10,"method":"Input.dispatchKeyEvent","params":{"type":"keyDown"}}"#).is_none());
-        assert_eq!(no(r#"{"id":11,"method":"Target.activateTarget","params":{"targetId":"T"}}"#).unwrap()["id"], 11);
-        assert_eq!(no(r#"{"id":12,"sessionId":"S","method":"Page.bringToFront"}"#).unwrap()["sessionId"], "S");
-        assert!(refused(&Message::text(r#"{"id":14,"sessionId":"S","method":"Page.bringToFront"}"#)).unwrap().1);
-        assert!(!refused(&Message::text(r#"{"id":15,"method":"Input.dispatchMouseEvent","params":{"type":"mousePressed"}}"#)).unwrap().1);
-        assert_eq!(reply_id(&Message::text(r#"{"id":12,"error":{"code":-32001}}"#)), Some(json!(12)));
-        assert!(no(r#"{"id":13,"method":"Runtime.evaluate","params":{"expression":"'Page.bringToFront'"}}"#).is_none());
+        assert!(r["error"]["message"].as_str().unwrap().contains("retry in a minute"));
+        assert!(no(r#"{"id":8,"method":"Target.createTarget","params":{"url":"u"}}"#).is_some());
+        assert!(no(r#"{"id":9,"method":"Browser.getVersion"}"#).is_none());
+        assert!(no(r#"{"id":10,"sessionId":"S","method":"Runtime.runIfWaitingForDebugger"}"#).is_none());
     }
 
     #[test]

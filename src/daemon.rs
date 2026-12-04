@@ -43,14 +43,15 @@ struct Handoff {
     target: Option<String>,
     created: Instant,
     state: HandoffState,
-    /// Cleared the moment it ends, so its focus task never moves the screen afterwards.
-    active: Arc<AtomicBool>,
+    /// His window, as X's (keyboard window, the window it belongs to): the handoff tab at first,
+    /// then wherever the keyboard was when his live view last closed. Agents run while no view is
+    /// connected, so it goes back on top each time one connects.
+    screen: Arc<StdMutex<Option<(u32, u32)>>>,
 }
 
 impl Handoff {
     fn end(&mut self, state: HandoffState) {
         self.state = state;
-        self.active.store(false, Ordering::SeqCst);
     }
 }
 
@@ -207,7 +208,6 @@ fn state_name(h: &Handoff) -> &'static str {
 
 /// Forgets a handoff's link and keeps its final state for `bx wait --id`.
 fn retire(app: &App, h: &Handoff) {
-    h.active.store(false, Ordering::SeqCst);
     app.tokens.lock().unwrap().remove(&h.token);
     let state = match state_name(h) {
         "pending" => "cancelled", // its browser closed
@@ -526,14 +526,10 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
         }
         // The agent's tab (or a sign-in popup it opened) goes to the front, so Nand sees the right
         // page. A repeat call leaves the screen alone: Nand may be in a popup of that tab by now.
-        let start = match (&target, repeat) {
-            (Some(t), false) => {
-                let family = lineage(&live.browser.cdp, &pages, t).await;
-                let first = bring_front(&live.browser.cdp, &family, live.browser.display).await?;
-                Some((family, first))
-            }
-            _ => None,
-        };
+        if let (Some(t), false) = (&target, repeat) {
+            let family = lineage(&live.browser.cdp, &pages, t).await;
+            bring_front(&live.browser.cdp, &family, live.browser.display).await?;
+        }
         live.browser.vnc_socket(&run_dir).await?;
         // Recorded only once the screen is ready, so a failed setup never blocks other handoffs.
         if repeat {
@@ -548,14 +544,8 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             let t = hex(24);
             app.tokens.lock().unwrap().insert(t.clone(), r.profile.clone());
             let id = hex(4); // the agent's handle; independent of the secret link token
-            let active = Arc::new(AtomicBool::new(true));
-            if let Some((family, last)) = start {
-                let known = pages.iter().filter_map(|p| p["targetId"].as_str().map(String::from)).collect();
-                let front = Front { start: family.clone(), family, last, known, his_x: HashMap::new(), seen: None, guessed: Default::default(), dialog: None };
-                let (cdp, display) = (live.browser.cdp.clone(), live.browser.display);
-                tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), front, cdp, display, active.clone()));
-            }
-            live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending, active });
+            let screen = Arc::new(StdMutex::new(crate::browser::x_focus(live.browser.display).await));
+            live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending, screen });
         }
         let h = live.handoff.as_ref().expect("set above");
         Ok(json!({ "profile": r.profile, "id": h.id, "url": format!("{base}/live/{}", h.token), "expires_s": handoff_ttl().saturating_sub(h.created.elapsed()).as_secs() }))
@@ -589,12 +579,11 @@ const IN_FRONT: &str = "document.visibilityState === 'visible' && document.hasFo
 
 /// Leaves the screen alone if one of `family` is already in front (an agent's sign-in popup must
 /// stay above its opener); otherwise raises the tab, then its popups above it, and then a Chrome
-/// dialog of theirs that had the keyboard (a file picker the agent opened). Returns the one Nand
-/// starts on.
-async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String], display: u32) -> Result<String> {
+/// dialog of theirs that had the keyboard (a file picker the agent opened).
+async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String], display: u32) -> Result<()> {
     let fronts = futures_util::future::join_all(family.iter().map(|t| cdp.eval(t, IN_FRONT, Duration::from_millis(300)))).await;
-    if let Some((t, _)) = family.iter().zip(&fronts).find(|(_, r)| r.as_ref().is_ok_and(|v| *v == true)) {
-        return Ok(t.clone());
+    if fronts.iter().any(|r| r.as_ref().is_ok_and(|v| *v == true)) {
+        return Ok(());
     }
     let before = crate::browser::x_focus(display).await;
     for t in family {
@@ -617,256 +606,7 @@ async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String], display: u32
             _ => tokio::time::sleep(Duration::from_millis(30)).await,
         }
     }
-    Ok(family.last().cloned().unwrap_or_default())
-}
-
-/// Nand's tabs during a handoff: the handoff tab, tabs he opens himself, and what they open.
-struct Front {
-    family: Vec<String>,
-    /// The one of his he was last on; it comes back when another agent takes the screen.
-    last: String,
-    known: std::collections::HashSet<String>,
-    /// His windows: the X window that holds the keyboard -> Chrome's window id. Tells which of his
-    /// windows he is in when no page has the keyboard (his address bar), and that a window of
-    /// another agent's took it (its dialog).
-    his_x: HashMap<u32, i64>,
-    /// A pair seen once: learned only if the next tick sees it too, since an agent's new window
-    /// holds the keyboard for a few ms while his page still reports focus.
-    seen: Option<(u32, i64)>,
-    /// `his_x` entries only guessed (an unknown X window holding a new window of his): page focus
-    /// overrides them.
-    guessed: std::collections::HashSet<u32>,
-    /// The family the handoff started with: its windows are never guessed (an agent's sign-in
-    /// popup covers its opener, so another agent's window would be the only candidate).
-    start: Vec<String>,
-    /// His dialog of Chrome's own (file picker) holding the keyboard: it comes back on top too.
-    dialog: Option<u32>,
-}
-
-impl Front {
-    /// A new tab is his if one of his opened it, or it starts on one of Chrome's own pages (ctrl+T,
-    /// +, history, passwords; agents' tabs start on about:blank or a URL).
-    fn is_his(&self, page: &Value) -> bool {
-        page["openerId"].as_str().is_some_and(|o| self.family.iter().any(|f| f == o))
-            || page["url"].as_str().is_some_and(|u| u.starts_with("chrome://"))
-    }
-
-    /// A new tab of his becomes the one he's on: ctrl+T puts the keyboard in the address bar, so
-    /// the page never reports focus until another of his has it.
-    fn adopt(&mut self, tid: String) {
-        self.family.push(tid.clone());
-        self.last = tid;
-    }
-
-    fn back(&self) -> String {
-        if self.family.contains(&self.last) { self.last.clone() } else { self.family.last().cloned().unwrap_or_default() }
-    }
-}
-
-/// While handoff `id` is pending, keeps Nand's tabs in front of tabs other agents open or select
-/// (his view is the whole screen). Two loops share his tabs: one answers Chrome's `targetCreated`
-/// events at once (ctrl+T starts on the new-tab page; agents' tabs start on about:blank or a URL),
-/// one checks every 0.15 s that one of his tabs is in front (visible and holding the keyboard) and
-/// cancels the handoff when his last tab is closed.
-async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Arc<crate::cdp::Cdp>, display: u32, active: Arc<AtomicBool>) {
-    let deadline = Instant::now() + handoff_ttl();
-    let on = |a: &AtomicBool| a.load(Ordering::SeqCst) && Instant::now() < deadline;
-    let front = Arc::new(StdMutex::new(front));
-    let mut events = cdp.events();
-    let _ = cdp.call("Target.setDiscoverTargets", json!({ "discover": true }), None).await;
-    let (f, c, a) = (front.clone(), cdp.clone(), active.clone());
-    let on_events = async move {
-        loop {
-            let v = match events.recv().await {
-                Ok(v) => v,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                Err(_) => continue,
-            };
-            let info = &v["params"]["targetInfo"];
-            if v["method"] != "Target.targetCreated" || info["type"] != "page" {
-                continue;
-            }
-            let tid = info["targetId"].as_str().unwrap_or_default().to_string();
-            let back = {
-                let mut f = f.lock().unwrap();
-                if !f.known.insert(tid.clone()) {
-                    continue;
-                }
-                if f.is_his(info) {
-                    f.adopt(tid);
-                    continue;
-                }
-                (f.back(), f.dialog)
-            };
-            if on(&a) {
-                let _ = c.call("Target.activateTarget", json!({ "targetId": back.0 }), None).await;
-                if let Some(d) = back.1 {
-                    crate::browser::x_raise(display, d).await;
-                }
-            }
-        }
-    };
-    let (f, c, a) = (front, cdp, active.clone());
-    let sweep = async move {
-        let window = async |t: &str| c.call("Browser.getWindowForTarget", json!({ "targetId": t }), None).await.ok().and_then(|w| w["windowId"].as_i64());
-        // No CDP event says "another tab was selected", so this poll is the bound for that case.
-        let mut tick = tokio::time::interval(Duration::from_millis(150));
-        loop {
-            tick.tick().await;
-            // Pruned below only if they were his before this snapshot: one the event loop adopts
-            // meanwhile isn't in `pages` yet and must stay.
-            let before = f.lock().unwrap().family.clone();
-            let Ok(pages) = c.pages().await else { return };
-            let (family, mut intruder) = {
-                let mut f = f.lock().unwrap();
-                let mut intruder = false;
-                // Tabs the event stream missed (it can lag) count as another agent's.
-                for p in &pages {
-                    let tid = p["targetId"].as_str().unwrap_or_default().to_string();
-                    // Only tabs created since the handoff began: older ones were sorted by
-                    // `lineage` (an agent's new-tab link stays out).
-                    if f.known.insert(tid.clone()) {
-                        if f.is_his(p) {
-                            f.adopt(tid);
-                        } else {
-                            intruder = true;
-                        }
-                    }
-                }
-                f.family.retain(|t| !before.contains(t) || pages.iter().any(|p| p["targetId"] == t.as_str()));
-                (f.family.clone(), intruder)
-            };
-            if family.is_empty() {
-                return; // his last tab closed: the handoff ends below
-            }
-            if !intruder {
-                // Visible isn't enough: another window can be visible beside his and hold the keyboard.
-                // (tab, visible, has the keyboard) per tab. One that doesn't answer (busy) counts as
-                // showing without the keyboard, so neither his nor another's hang moves the screen.
-                let states = async |tabs: Vec<String>| {
-                    let expr = "[document.visibilityState === 'visible', document.hasFocus()]";
-                    let checks = tabs.iter().map(|t| c.eval(t, expr, Duration::from_millis(300)));
-                    let got = futures_util::future::join_all(checks).await;
-                    tabs.into_iter().zip(got).map(|(t, r)| match r {
-                        Ok(v) => (t, v[0] == true, v[1] == true),
-                        Err(_) => (t, true, false),
-                    })
-                    .collect::<Vec<_>>()
-                };
-                let his = states(family.clone()).await;
-                match his.iter().find(|(_, visible, focus)| *visible && *focus) {
-                    Some((t, ..)) => {
-                        let (x, w) = (crate::browser::x_focus(display).await, window(t).await);
-                        let x = x.map(|(_, owner)| owner);
-                        let mut guard = f.lock().unwrap();
-                        let f = &mut *guard;
-                        f.last = t.clone();
-                        f.dialog = None;
-                        // A Chrome window keeps its X window for life: the first one learned stays,
-                        // replacing any guess.
-                        if let (Some(x), Some(w)) = (x, w) {
-                            if f.seen == Some((x, w)) && !f.his_x.iter().any(|(k, v)| *v == w && !f.guessed.contains(k)) {
-                                f.his_x.retain(|_, v| *v != w);
-                                f.his_x.insert(x, w);
-                                f.guessed.remove(&x);
-                            }
-                            f.seen = Some((x, w));
-                        }
-                    }
-                    // No page of his has the keyboard: another tab took it, or he is in Chrome's own
-                    // UI (the address bar, a menu), where no page has it. Only the first is a takeover.
-                    None => {
-                        // (tab, window) of his showing: a window shows only its selected tab.
-                        let mut shown = vec![];
-                        for (t, visible, _) in &his {
-                            if *visible {
-                                shown.push((t.clone(), window(t).await));
-                            }
-                        }
-                        // The window holding the keyboard: one of his, or a new one with a tab of his
-                        // (ctrl+N), else another agent's (its dialog). Unknown if X can't tell.
-                        let here = match crate::browser::x_focus(display).await {
-                            Some((top, x)) => {
-                                let mut f = f.lock().unwrap();
-                                // Forgotten only once he is back in one of his windows: another
-                                // agent's window taking the keyboard must not erase it before the snap-back.
-                                if f.his_x.contains_key(&x) {
-                                    f.dialog = (top != x).then_some(top);
-                                }
-                                let new = shown
-                                    .iter()
-                                    // Until one window of his is known (a start tab whose page never had
-                                    // focus: a passkey or auth prompt), the tab he starts on may claim one
-                                    // too (`bring_front` raised it last); never its covered opener.
-                                    .filter(|(t, _)| (f.his_x.is_empty() && *t == f.last) || !f.start.contains(t))
-                                    .filter_map(|(_, w)| *w)
-                                    .find(|w| !f.his_x.values().any(|v| v == w));
-                                match (f.his_x.get(&x).copied(), new) {
-                                    (Some(w), _) => Some(Some(w)),
-                                    (None, Some(w)) => {
-                                        f.his_x.insert(x, w);
-                                        f.guessed.insert(x);
-                                        Some(Some(w))
-                                    }
-                                    (None, None) => Some(None),
-                                }
-                            }
-                            None => None,
-                        };
-                        // He may have switched tabs or windows on the way (ctrl+Tab or a click, then
-                        // the address bar): his tab is the one showing in the window he is in.
-                        let in_window = match here {
-                            Some(w) => w,
-                            None => {
-                                let last = f.lock().unwrap().last.clone();
-                                window(&last).await
-                            }
-                        };
-                        if let Some((t, _)) = shown.iter().find(|(_, w)| w.is_some() && *w == in_window) {
-                            f.lock().unwrap().last = t.clone();
-                        }
-                        // A takeover shows as another tab holding the keyboard or, when that tab's
-                        // dialog holds it (no page has it, as with his address bar), as another
-                        // window holding the keyboard or none of his tabs showing.
-                        let others = pages.iter().filter_map(|p| p["targetId"].as_str()).filter(|t| !family.iter().any(|f| f == t));
-                        intruder = here == Some(None) || shown.is_empty() || states(others.map(String::from).collect()).await.iter().any(|(_, _, focus)| *focus);
-                    }
-                }
-            }
-            if intruder && on(&a) {
-                let (back, dialog) = {
-                    let f = f.lock().unwrap();
-                    (f.back(), f.dialog)
-                };
-                let _ = c.call("Target.activateTarget", json!({ "targetId": back }), None).await;
-                if let Some(d) = dialog {
-                    crate::browser::x_raise(display, d).await;
-                }
-            }
-        }
-    };
-    let still_pending = async {
-        while on(&active) {
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-    };
-    tokio::select! {
-        _ = on_events => {}
-        _ = still_pending => return,
-        _ = sweep => {
-            // Every tab of his is gone: nothing left for Nand to do, and the screen shows others' tabs.
-            if let Some(s) = existing(&app, &profile) {
-                let mut g = s.lock().await;
-                if let Some(live) = g.as_mut() {
-                    if let Some(h) = live.handoff.as_mut().filter(|h| h.id == id && state_name(h) == "pending") {
-                        h.end(HandoffState::Cancelled);
-                        app.tokens.lock().unwrap().remove(&h.token);
-                        live.browser.stop_vnc();
-                    }
-                }
-            }
-        }
-    }
+    Ok(())
 }
 
 /// The tab showing `url`: an exact match, else the only tab whose URL contains it. Ambiguity is an
@@ -1017,7 +757,7 @@ async fn live_ws(State(app): State<App>, headers: HeaderMap, Path(token): Path<S
     }
     let Some(s) = by_token(&app, &token).await else { return StatusCode::NOT_FOUND.into_response() };
     // Validated and connected under the slot lock, so a link can never reach a later handoff's screen.
-    let (vnc, deadline, watched) = {
+    let (vnc, deadline, watched, display, screen) = {
         let mut g = s.lock().await;
         let Some(live) = g.as_mut() else { return StatusCode::NOT_FOUND.into_response() };
         let Some(h) = live.handoff.as_ref().filter(|h| h.token == token && state_name(h) == "pending") else {
@@ -1029,16 +769,30 @@ async fn live_ws(State(app): State<App>, headers: HeaderMap, Path(token): Path<S
             Err(e) => return reply(Err(e)),
         };
         match tokio::net::UnixStream::connect(&sock).await {
-            Ok(v) => (v, deadline, live.browser.relay.watched.clone()),
+            Ok(v) => (v, deadline, live.browser.relay.watched.clone(), live.browser.display, h.screen.clone()),
             Err(e) => return reply(Err(e.into())),
         }
     };
     // Ends when x11vnc stops (Done, cancel, a new handoff) or the handoff's TTL runs out.
-    ws.protocols(["binary"]).on_upgrade(move |socket| pump(socket, vnc, deadline, watched))
+    ws.protocols(["binary"]).on_upgrade(move |socket| async move {
+        // His window back on top (agents ran while no view was connected), with its dialog if any;
+        // where he leaves the keyboard is where the next connection starts.
+        let at = *screen.lock().unwrap();
+        if let Some((top, owner)) = at {
+            crate::browser::x_raise(display, owner).await;
+            if top != owner {
+                crate::browser::x_raise(display, top).await;
+            }
+        }
+        pump(socket, vnc, deadline, watched).await;
+        if let Some(now) = crate::browser::x_focus(display).await {
+            *screen.lock().unwrap() = Some(now);
+        }
+    })
 }
 
 /// websockify: WebSocket binary frames <-> the VNC byte stream, until `deadline`. While it runs,
-/// the relay holds back agents' clicks (`watched`).
+/// the relay refuses agents' commands (`watched`).
 async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, watched: Arc<std::sync::atomic::AtomicUsize>) {
     use futures_util::{SinkExt, StreamExt};
     struct Watching(Arc<std::sync::atomic::AtomicUsize>);

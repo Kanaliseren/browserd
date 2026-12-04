@@ -32,10 +32,10 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 
 `bx check -s <name>` reports `challenge` by matching text, so confirm with a snapshot. When a check, login, 2FA or passkey prompt needs Nand:
 
-1. `bx handoff -s <name> --reason "<what Nand should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It keeps your tab in front for Nand until he's done.
+1. `bx handoff -s <name> --reason "<what Nand should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It brings your tab (or the sign-in popup it opened) to the front for Nand; while he watches, every agent waits.
 2. Show Nand the link immediately, in a message that stays visible: in T3 call `send_to_user`; otherwise end your reply with it. As a subagent, finish and return the link, the handoff `id`, your session name and the profile if not `default`: your parent shows the link, runs `bx wait --id <id>`, then continues with `bx ab -s <session>` (or resumes you).
 3. `bx wait --id <id>` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: `bx ab -s <name> -- tab new <url>`, then hand off again). `"tab"` shows your tab's state. `service not running` means it is restarting: retry in a few seconds.
-4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. While Nand is in a handoff's live view, clicks on that profile fail with "Nand is typing in a handoff": wait a minute and retry; a `tab` switch takes effect once he is done (until then a link's new tab may stay hidden and screenshots of it slow) (reading pages still works). To withdraw yours: `bx handoff --cancel --id <id>`.
+4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. While Nand is in a live view, every command on that profile fails with "Nand is in a live view": wait a minute and retry. To withdraw yours: `bx handoff --cancel --id <id>`.
 
 Passkeys don't work in this browser: a phone's passkey needs Bluetooth range of riz-server. When a site offers one, say in `--reason` to pick another way (password and a 2FA code).
 

@@ -29,128 +29,51 @@ must() { "$@" >/dev/null 2>&1 || { echo "FAIL  agent action failed: ${*: -2}"; f
 agent_tab() { must $BX ab -p $P -s "web-$(openssl rand -hex 4)" -- open "$1"; }
 $BX ab -p $P -s web-a0000001 -- open https://example.com/ >/dev/null 2>&1; PORT=$($BX port -p $P)
 export XDISPLAY=$($BX start -p $P | jq -r .display)   # front.mjs asks X which window has the keyboard
-ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc
-must $BX ab -p $P -s web-b0000001 -- open https://example.net/; expect "agent tab during handoff -> handoff tab" 1.5 example.com
-T=$($BX ab -p $P -s web-b0000001 -- tab list --json | jq -r '.data.tabs[] | select(.active) | .tabId')
-must $BX ab -p $P -s web-b0000001 -- tab "$T"; expect "agent selects its existing tab -> handoff tab" 0.6 example.com
-VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
-# Chrome's file picker is a window of its own, but his: typing a path in it must pick the file,
-# even after another agent opened a tab and selected one over it.
-python3 $H/keys.py "$VNC" click:960,600 pause; node $H/front.mjs "$PORT" pick example.com
-python3 $H/keys.py "$VNC" click:960,600 pause; agent_tab https://example.net/during-picker; sleep 1
-must $BX ab -p $P -s web-b0000001 -- tab "$T"; sleep 1
-python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
-[ "$(node $H/front.mjs "$PORT" picked example.com)" = hostname ] && echo "ok    his file picker keeps the keyboard" || { echo "FAIL  his file picker lost the keyboard"; fails=$((fails+1)); }
-python3 $H/keys.py "$VNC" ctrl+t;                     expect "Nand ctrl+T stays in front" 1.5 chrome://newtab
-agent_tab https://example.edu/;                       expect "agent tab -> Nand's new tab" 1.5 chrome://newtab
-python3 $H/keys.py "$VNC" ctrl+t 'example.org/typed\n'; expect "ctrl+T and a typed URL at once" 2.5 example.org/typed
-python3 $H/keys.py "$VNC" ctrl+shift+tab ctrl+l pause 'example.org/switched\n'; expect "switch to his other tab, then type in its address bar" 2.5 example.org/switched
-# The same while another agent opens a tab: he stays on the tab he switched to.
-python3 $H/keys.py "$VNC" ctrl+shift+tab ctrl+l pause pause pause 'example.org/again\n' & KP=$!
-sleep 0.5; agent_tab https://example.net/during; wait $KP; expect "an agent's tab while he types in his other tab's address bar" 2 example.org/again
-# A tab whose alert holds the keyboard (no page has it, as with his address bar) still takes the
-# screen; its dialog left open behind his tab must not disturb his address bar.
-DLG=$(curl -s -X PUT "http://127.0.0.1:$PORT/json/new?https://example.net/dialog" | jq -r .id); sleep 1
-node $H/front.mjs "$PORT" alert example.net/dialog; node $H/front.mjs "$PORT" activate example.net/dialog
-expect "a tab whose alert holds the keyboard takes the screen -> back to his" 1.5 example.org/again
-python3 $H/keys.py "$VNC" ctrl+l pause pause 'example.org/hung\n'; expect "his address bar while another tab hangs" 2 example.org/hung
-curl -s "http://127.0.0.1:$PORT/json/close/$DLG" >/dev/null
-# The same from an agent's own window (where agents' tabs live): the window comes up over his.
-agent_tab https://example.net/own-dialog; sleep 1
-node $H/front.mjs "$PORT" alert example.net/own-dialog; node $H/front.mjs "$PORT" activate example.net/own-dialog
-expect "an agent window with a dialog takes the screen -> back to his" 1.5 example.org/hung
-# Visible isn't proof he can see it (a covered window's tab reports visible): his keyboard must work.
-python3 $H/keys.py "$VNC" ctrl+l pause 'example.org/typed-after\n'; expect "... and his keyboard reaches his tab" 2 example.org/typed-after
-# An agent's new window holds the keyboard for a few ms while his page still reports focus; none
-# of those windows may be learned as his (their dialogs would then keep his screen and keys).
-for i in $(seq 10); do agent_tab "https://example.net/stress-$i-"; done
-stuck=0
-for i in $(seq 10); do
-  node $H/front.mjs "$PORT" alert "stress-$i-"; node $H/front.mjs "$PORT" activate "stress-$i-"; sleep 1.2
-  python3 $H/keys.py "$VNC" ctrl+l pause "example.org/stress-$i-typed\n"; sleep 1.5
-  [[ $(front) == *"example.org/stress-$i-typed"* ]] || stuck=$((stuck+1))
-done
-[ $stuck = 0 ] && echo "ok    10 agent windows' dialogs: his keyboard reaches his tab every time" || { echo "FAIL  $stuck of 10 agent windows' dialogs kept his keyboard"; fails=$((fails+1)); }
-# A new window of his starts in its address bar (no page has the keyboard), as an agent opens a tab.
-python3 $H/keys.py "$VNC" ctrl+n pause pause 'example.org/new-window\n' & KP=$!
-sleep 0.5; agent_tab https://example.net/during-new; wait $KP; expect "his new window (ctrl+N) while an agent opens a tab" 2 example.org/new-window
-# While he watches, another agent's clicks are refused: a click raises its window, and his keys
-# (a password) would land in that page.
 LIVE=$(grep -o 'live 127.0.0.1:[0-9]*' "$XDG_RUNTIME_DIR/serve.log" | cut -d: -f2)
-TOKEN=$($BX handoff -p $P -s web-a0000001 | jq -r .url | sed 's|.*/live/||')
-must $BX ab -p $P -s web-c0000001 -- open https://example.net/clicker
-must $BX ab -p $P -s web-c0000001 -- eval "document.body.innerHTML = '<input id=t>'"; sleep 1.5
-node $H/front.mjs "$PORT" field example.org/new-window
-node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1
-python3 $H/keys.py "$VNC" slow:abcdefghijklmnopqrstuvwxyz0123456789 & KP=$!
-refused=0; for i in 1 2 3; do sleep 0.5; out=$($BX ab -p $P -s web-c0000001 -- click '#t' 2>&1); [[ $out == *handoff* ]] && refused=$((refused+1)); done
-wait $KP; sleep 0.5; viewer=$(kill -0 $VW 2>/dev/null && echo up || echo down); kill $VW 2>/dev/null
-mine=$(node $H/front.mjs "$PORT" value example.org/new-window); theirs=$(node $H/front.mjs "$PORT" eval example.net/clicker "t.value")
-[ "$mine" = abcdefghijklmnopqrstuvwxyz0123456789 ] && [ -z "$theirs" ] && [ $refused = 3 ] && echo "ok    another agent's clicks while he types are refused; no key leaks" \
-  || { echo "FAIL  clicks while he types: his field '$mine', theirs '$theirs', refused $refused/3, viewer $viewer, token ${#TOKEN} chars"; fails=$((fails+1)); }
-# The same for another agent switching tabs: Chrome raises that tab's window over his (the
-# keyboard stays), so his screen would show C's page. His window (titled his-page) must stay on
-# top. C's second tab came from a link, so it shares C's window and shows only once selected:
-# after he leaves, C's next command must find the tab it last switched to shown.
-ontop() { xwininfo -display "$XDISPLAY" -root -children | grep -m1 -o '"[^"]*- Google Chrome"'; }
-tabid() { $BX ab -p $P -s web-c0000001 -- tab list --json | jq -r ".data.tabs[] | select($1) | .tabId"; }
-CT=$(tabid .active)
-must $BX ab -p $P -s web-c0000001 -- eval "document.body.insertAdjacentHTML('beforeend', '<a id=l target=_blank href=https://example.net/sibling>s</a>')"
-must $BX ab -p $P -s web-c0000001 -- click '#l'; sleep 1; CT2=$(tabid '.url | test("sibling")')
-must $BX ab -p $P -s web-c0000001 -- tab "$CT"; must $BX ab -p $P -s web-c0000001 -- eval "t.value = ''; t.focus()"
-node $H/front.mjs "$PORT" eval example.org/new-window "document.title = 'his-page'" >/dev/null
-node $H/front.mjs "$PORT" field example.org/new-window
-node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1
-python3 $H/keys.py "$VNC" slow:abcdefghijklmnopqrstuvwxyz0123456789 & KP=$!
-shown=0; for t in "$CT2" "$CT" "$CT2"; do
-  sleep 0.4; $BX ab -p $P -s web-c0000001 -- tab "$t" >/dev/null 2>&1
-  [ "$(ontop)" = '"his-page - Google Chrome"' ] || shown=$((shown+1))
-done
-wait $KP; sleep 0.5; kill $VW 2>/dev/null; wait $VW 2>/dev/null; sleep 0.5
-mine=$(node $H/front.mjs "$PORT" value example.org/new-window); theirs=$(node $H/front.mjs "$PORT" eval example.net/clicker "t.value")
-vis=$($BX ab -p $P -s web-c0000001 -- eval "location.pathname + ' ' + document.visibilityState" 2>&1)
-[ "$mine" = abcdefghijklmnopqrstuvwxyz0123456789 ] && [ -z "$theirs" ] && [ $shown = 0 ] && [[ $vis == *"/sibling visible"* ]] && echo "ok    another agent's tab switches while he types stay behind his window, and apply after" \
-  || { echo "FAIL  tab switches while he types: his window not on top $shown/3 (last $(ontop)), after: '$vis', his field '$mine', theirs '$theirs'"; fails=$((fails+1)); }
-must $BX ab -p $P -s web-c0000001 -- tab close "$CT2"; must $BX ab -p $P -s web-c0000001 -- tab "$CT"
-# Another agent's new tabs while he types open behind his window, so they take none of his keys.
-abc=abcdefghijklmnopqrstuvwxyz0123456789; node $H/front.mjs "$PORT" field example.org/new-window
-node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1
-abc=$abc$abc$abc$abc$abc$abc; python3 $H/keys.py "$VNC" slow:$abc & KP=$!
-n=0 OP=(); while kill -0 $KP 2>/dev/null; do n=$((n+1)); $BX ab -p $P -s web-d$(printf %07d $n) -- open https://example.net/typing-$n >/dev/null 2>&1 & OP+=($!); sleep 0.4; done
-wait $KP "${OP[@]}"; sleep 0.5; kill $VW 2>/dev/null
-mine=$(node $H/front.mjs "$PORT" value example.org/new-window)
-opened=$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.url | test("typing-"))] | length')
-[ "$mine" = $abc ] && echo "ok    another agent's $opened new tabs while he types take none of his keys" \
-  || { echo "FAIL  $opened new tabs while he types: his field '$mine'"; fails=$((fails+1)); }
-for i in $(seq $n); do $BX ab -p $P -s web-d$(printf %07d $i) -- tab close >/dev/null 2>&1; done
-must $BX ab -p $P -s web-c0000001 -- click '#t'   # after he leaves, clicks work again
-# His real live page, in a browser: clicks wait while it's shown, go through while it's hidden
-# behind another tab (paused), and wait again once it's shown.
-V="$BX ab -p viewer -s web-v0000001 --"; gate() { $BX ab -p $P -s web-c0000001 -- click '#t' 2>&1 | grep -c "Nand is typing"; }
+VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
+# A handoff on session $1: its id and link token. watch_on/off: his live view connects/leaves.
+handoff_of() { local r; r=$($BX handoff -p $P -s "$1"); ID=$(jq -r .id <<<"$r"); TOKEN=$(jq -r .url <<<"$r" | sed 's|.*/live/||'); note_vnc; }
+watch_on() { node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1; }
+watch_off() { kill $VW 2>/dev/null; wait $VW 2>/dev/null; sleep 0.5; }
+held() { [[ $("$@" 2>&1) == *"Nand is in a live view"* ]]; }
+abc=abcdefghijklmnopqrstuvwxyz0123456789
+handoff_of web-a0000001
+# Agents run while no live view is connected; when his connects, his tab is back on top.
+must $BX ab -p $P -s web-b0000001 -- open https://example.net/
+watch_on; expect "his tab back on top when his view connects (an agent's tab covered it)" 0.5 example.com
+# While he watches, every agent command is refused with the retry message: open, eval, click, a
+# new session's first command.
+n=0; held $BX ab -p $P -s web-b0000001 -- open https://example.net/x && n=$((n+1)); held $BX ab -p $P -s web-b0000001 -- eval 1 && n=$((n+1))
+held $BX ab -p $P -s web-b0000001 -- click body && n=$((n+1)); held $BX ab -p $P -s web-b0000002 -- open https://example.net/new && n=$((n+1))
+[ $n = 4 ] && echo "ok    while he watches, agents' commands get the retry message" || { echo "FAIL  only $n/4 agent commands refused while he watched"; fails=$((fails+1)); }
+# His typing reaches only his page while agents keep trying (clicks, new tabs).
+node $H/front.mjs "$PORT" field example.com; python3 $H/keys.py "$VNC" slow:$abc$abc & KP=$!
+while kill -0 $KP 2>/dev/null; do $BX ab -p $P -s web-b0000001 -- click body >/dev/null 2>&1; $BX ab -p $P -s web-d$(openssl rand -hex 4) -- open https://example.net/typing >/dev/null 2>&1; sleep 0.3; done
+[ "$(node $H/front.mjs "$PORT" value example.com)" = $abc$abc ] && echo "ok    his typing stays in his page while agents keep trying" || { echo "FAIL  his typing: '$(node $H/front.mjs "$PORT" value example.com)'"; fails=$((fails+1)); }
+# He moves on (ctrl+T and a URL) and leaves; agents work meanwhile; back, he is where he left.
+python3 $H/keys.py "$VNC" ctrl+t 'example.org/typed\n'; sleep 2; watch_off
+must $BX ab -p $P -s web-b0000001 -- open https://example.net/while-away; agent_tab https://example.net/away
+watch_on; expect "his view comes back where he left (his own new tab)" 0.5 example.org/typed
+# His file picker: open when he leaves, agents cover it; back, it is on top and takes his typing.
+node $H/front.mjs "$PORT" pick example.org/typed; python3 $H/keys.py "$VNC" click:960,600 pause; sleep 1; watch_off
+agent_tab https://example.net/over-picker; must $BX ab -p $P -s web-b0000001 -- open https://example.net/b-over
+watch_on; python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
+[ "$(node $H/front.mjs "$PORT" picked example.org/typed)" = hostname ] && echo "ok    his file picker comes back on top and takes his typing" || { echo "FAIL  his file picker didn't come back"; fails=$((fails+1)); }
+watch_off; must $BX ab -p $P -s web-b0000001 -- click body   # after he leaves, agents work again
+# His real live page, in a browser: agents are held while it's shown, not while it's hidden behind
+# another tab (paused), and held again once it's shown.
+V="$BX ab -p viewer -s web-v0000001 --"; gate() { $BX ab -p $P -s web-b0000001 -- eval 1 2>&1 | grep -c "Nand is in a live view"; }
 must $V open "http://127.0.0.1:$LIVE/live/$TOKEN"; sleep 3; shown=$(gate)
 VT=$($V tab list --json | jq -r '.data.tabs[] | select(.url | test("/live/")) | .tabId')
 must $V eval "document.body.insertAdjacentHTML('beforeend', '<a id=away target=_blank href=about:blank>away</a>')"
 must $V click '#away'; sleep 2; hidden=$(gate)
 must $V tab "$VT"; sleep 3; back=$(gate); st=$($V eval "document.getElementById('status').textContent" 2>&1)
-[ "$shown$hidden$back" = 101 ] && echo "ok    live page holds clicks while shown, not while hidden" \
+[ "$shown$hidden$back" = 101 ] && echo "ok    live page holds agents while shown, not while hidden" \
   || { echo "FAIL  live page gate shown/hidden/shown-again: $shown$hidden$back (want 101), status $st"; fails=$((fails+1)); }
 $BX stop -p viewer >/dev/null 2>&1
-# A viewer that stops answering (a laptop asleep) stops holding clicks within ~60 s.
+# A viewer that stops answering (a laptop asleep) stops holding agents within ~60 s.
 node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1; before=$(gate); kill -STOP $VW; sleep 65; after=$(gate); kill -9 $VW 2>/dev/null
-[ "$before$after" = 10 ] && echo "ok    a silent viewer stops holding clicks" || { echo "FAIL  silent viewer gate before/after: $before$after (want 10)"; fails=$((fails+1)); }
-$BX handoff -p $P --cancel --id "$ID" >/dev/null
-ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
-node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in front" 1 example.org/popup
-agent_tab https://example.org/info;                        expect "agent tab -> Nand's popup" 1.5 example.org/popup
-$BX handoff -p $P -s web-a0000001 >/dev/null;         expect "repeat handoff leaves the popup in front" 1 example.org/popup
-# His sign-in popup closes; the agent window it covered must not be what he sees.
-curl -s "http://127.0.0.1:$PORT/json/close/$(curl -s "http://127.0.0.1:$PORT/json" | jq -r '.[] | select(.url == "https://example.org/popup") | .id')" >/dev/null
-sleep 1; python3 $H/keys.py "$VNC" ctrl+l pause 'example.org/after-popup\n'; expect "his popup closes -> his tab, not the agent window under it" 2 example.org/after-popup
-# With a popup smaller than the screen (popups open full-screen here, but a page can resize its
-# own), he clicks the main window's address bar beside it, an agent opens a tab, he types.
-node $H/front.mjs "$PORT" popup; sleep 1; node $H/front.mjs "$PORT" shrink example.org/popup; sleep 0.4
-python3 $H/keys.py "$VNC" click:725,61 pause; agent_tab https://example.net/beside
-python3 $H/keys.py "$VNC" 'example.org/main-bar\n'; expect "his main address bar beside his popup, as an agent opens a tab" 2 example.org/main-bar
+[ "$before$after" = 10 ] && echo "ok    a silent viewer stops holding agents" || { echo "FAIL  silent viewer gate before/after: $before$after (want 10)"; fails=$((fails+1)); }
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 $BX stop -p bare >/dev/null 2>&1
 $BX handoff -p bare >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } \
@@ -182,8 +105,8 @@ n0=$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.type == "page")]
 $BX check -p $P -s web-typo0002 >/dev/null 2>&1 && { echo "FAIL  check on a typo'd session was accepted"; fails=$((fails+1)); } \
   || { [ "$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.type == "page")] | length')" = "$n0" ] && echo "ok    check refuses a typo'd session without opening a tab" || { echo "FAIL  check on a typo'd session opened a tab"; fails=$((fails+1)); }; }
 # Agents' tabs have windows of their own, so a tab under other windows still renders.
-S=$XDG_RUNTIME_DIR/shot.png; t0=$(date +%s%N); $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
-t0=$(date +%s%N); $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1; again=$?; ms2=$(( ($(date +%s%N) - t0) / 1000000 ))
+S=$XDG_RUNTIME_DIR/shot.png; t0=$(date +%s%N); $BX shot -p $P -s web-b0000001 "$S" >/dev/null 2>&1; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
+t0=$(date +%s%N); $BX shot -p $P -s web-b0000001 "$S" >/dev/null 2>&1; again=$?; ms2=$(( ($(date +%s%N) - t0) / 1000000 ))
 [ "$(stat -c %a "$S" 2>/dev/null)" = 600 ] && [ $ms -lt 3000 ] && [ $again -ne 0 ] && [ $ms2 -lt 1000 ] && echo "ok    bx shot: background tab in ${ms} ms, 0600, refuses to overwrite" || { echo "FAIL  bx shot (${ms} ms, mode $(stat -c %a "$S" 2>/dev/null), overwrite exit $again in ${ms2} ms)"; fails=$((fails+1)); }
 # The agents' relay keeps Chrome's handshake checks: secret path, no Origin (web pages), local Host.
 AWS=$($BX start -p $P | jq -r .agent_ws); hs() { curl -s -o /dev/null -w '%{http_code}' --max-time 3 -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' "$@"; }
@@ -191,50 +114,39 @@ U=${AWS/ws:/http:}; R=${U%/devtools*}
 codes="$(hs "$U") $(hs "$R/devtools/browser/x") $(hs -H 'Origin: https://evil.example' "$U") $(hs -H 'Host: evil.example' "$U")"
 [ "$codes" = "101 403 403 403" ] && echo "ok    relay refuses wrong path, web origins and foreign hosts" || { echo "FAIL  relay handshake codes: $codes (want 101 403 403 403)"; fails=$((fails+1)); }
 # A handoff starts on the agent's page, not on a link it opened in a new tab, even after another
-# agent took the screen; a sign-in popup it opened stays above it.
+# agent took the screen.
 must $BX ab -p $P -s web-a0000006 -- open https://example.com/captcha
 must $BX ab -p $P -s web-a0000006 -- eval "document.body.innerHTML = '<a id=terms href=https://example.org/terms target=_blank>terms</a>'"
 must $BX ab -p $P -s web-a0000006 -- click '#terms'; agent_tab https://example.net/other; sleep 1
-ID=$($BX handoff -p $P -s web-a0000006 | jq -r .id); note_vnc; expect "handoff lands on the agent's page, not its new-tab link" 1 example.com/captcha
-must $BX ab -p $P -s web-a0000006 -- tab close; sleep 1.5
-st=$($BX wait -p $P --id "$ID" --timeout 2 | jq -r .handoff); [ "$st" = cancelled ] && echo "ok    closing it cancels, though its new-tab link is still open" || { echo "FAIL  handoff after closing the agent's tab (its new-tab link open): $st"; fails=$((fails+1)); $BX handoff -p $P --cancel --id "$ID" >/dev/null; }
-# An agent's sign-in popup whose page has no keyboard at handoff (a dialog, a passkey prompt): the
-# popup, not its covered opener, is the window he starts in and gets back.
+handoff_of web-a0000006; expect "handoff lands on the agent's page, not its new-tab link" 1 example.com/captcha
+# A repeat call leaves his screen alone (he may be in a popup of that tab by now).
+node $H/front.mjs "$PORT" popup; sleep 1; $BX handoff -p $P -s web-a0000006 >/dev/null; expect "repeat handoff leaves his popup in front" 1 example.org/popup
+$BX handoff -p $P --cancel --id "$ID" >/dev/null
+# An agent's sign-in popup stays above its opener at handoff, and when his view connects after
+# other agents covered it.
+must $BX ab -p $P -s web-a0000005 -- open https://example.com/opener
+must $BX ab -p $P -s web-a0000005 -- eval "document.body.innerHTML = '<button id=go>sign in</button>'; go.onclick = () => window.open('https://example.org/oauth', 'auth', 'popup')"
+must $BX ab -p $P -s web-a0000005 -- click '#go'; agent_tab https://example.net/other2; sleep 1
+handoff_of web-a0000005; expect "agent's popup in front at handoff" 1 example.org/oauth
+agent_tab https://example.org/later; watch_on; expect "his view connects -> the agent's popup, not the tab that covered it" 0.5 example.org/oauth
+watch_off; $BX handoff -p $P --cancel --id "$ID" >/dev/null
+# The same with a dialog in the popup (no page has the keyboard: a passkey or auth prompt).
 must $BX ab -p $P -s web-a0000008 -- open https://example.com/opener2
 must $BX ab -p $P -s web-a0000008 -- eval "document.body.innerHTML = '<button id=go>sign in</button>'; go.onclick = () => window.open('https://example.org/auth2', 'auth2', 'popup')"
 must $BX ab -p $P -s web-a0000008 -- click '#go'; sleep 1
 node $H/front.mjs "$PORT" eval example.org/auth2 "document.title = 'auth-popup'; setTimeout(() => confirm('x'), 100), 1" >/dev/null
 agent_tab https://example.net/cover2; sleep 1
-ID=$($BX handoff -p $P -s web-a0000008 | jq -r .id); note_vnc; sleep 1
-agent_tab https://example.net/after2; expect "agent's popup with a dialog at handoff stays on top of its opener" 1.5 auth-popup
-$BX handoff -p $P --cancel --id "$ID" >/dev/null
+handoff_of web-a0000008; sleep 1; agent_tab https://example.net/after2
+watch_on; expect "agent's popup with a dialog comes back on top of its opener" 0.5 auth-popup
+watch_off; $BX handoff -p $P --cancel --id "$ID" >/dev/null
 # An agent opened a file picker (then another agent's window covered it) and hands off: the
-# picker must come back and be his to type into.
+# picker comes back when his view connects and is his to type into.
 must $BX ab -p $P -s web-a0000007 -- open https://example.org/upload
-node $H/front.mjs "$PORT" openpick example.org/upload; sleep 1.5; agent_tab https://example.net/over-picker; sleep 1
-ID=$($BX handoff -p $P -s web-a0000007 | jq -r .id); note_vnc; sleep 1
-python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
+node $H/front.mjs "$PORT" openpick example.org/upload; sleep 1.5; agent_tab https://example.net/over-picker2; sleep 1
+handoff_of web-a0000007; sleep 1; agent_tab https://example.net/after-picker
+watch_on; python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
 [ "$(node $H/front.mjs "$PORT" picked example.org/upload)" = hostname ] && echo "ok    handoff on an agent's open file picker keeps it his" || { echo "FAIL  handoff buried the agent's file picker"; fails=$((fails+1)); }
-$BX handoff -p $P --cancel --id "$ID" >/dev/null
-must $BX ab -p $P -s web-a0000005 -- open https://example.com/opener
-must $BX ab -p $P -s web-a0000005 -- eval "document.body.innerHTML = '<button id=go>sign in</button>'; go.onclick = () => window.open('https://example.org/oauth', 'auth', 'popup')"
-must $BX ab -p $P -s web-a0000005 -- click '#go'; agent_tab https://example.net/other2; sleep 1
-ID=$($BX handoff -p $P -s web-a0000005 | jq -r .id); note_vnc; expect "agent's popup stays in front at handoff" 1 example.org/oauth
-agent_tab https://example.org/later;                  expect "agent tab -> the popup" 1.5 example.org/oauth
-# He never touched the opener (the popup covers it): another agent's dialog window must not be
-# taken for it, and his typing stays in the popup.
-node $H/front.mjs "$PORT" field example.org/oauth; python3 $H/keys.py "$VNC" abc
-agent_tab https://example.net/oauth-dialog; sleep 1
-node $H/front.mjs "$PORT" alert oauth-dialog; node $H/front.mjs "$PORT" activate oauth-dialog; sleep 1.5
-python3 $H/keys.py "$VNC" xyz; sleep 0.5
-[ "$(node $H/front.mjs "$PORT" value example.org/oauth)" = abcxyz ] && echo "ok    agent's popup handoff: another agent's dialog -> his keys stay in the popup" || { echo "FAIL  agent's popup handoff: another agent's dialog took his keys"; fails=$((fails+1)); }
-$BX handoff -p $P --cancel --id "$ID" >/dev/null
-# Right after a cancel (well inside the focus task's old 500 ms poll), another tab takes the screen.
-node $H/front.mjs "$PORT" activate example.edu;        expect "a cancelled handoff no longer takes the screen" 1 example.edu
-# Closing his last tab ends the handoff.
-$BX ab -p $P -s web-a0000009 -- open https://example.com/solo >/dev/null 2>&1
-ID=$($BX handoff -p $P -s web-a0000009 | jq -r .id); note_vnc; $BX ab -p $P -s web-a0000009 -- tab close >/dev/null 2>&1; sleep 1.5
-st=$($BX wait -p $P --id "$ID" --timeout 2 | jq -r .handoff); [ "$st" = cancelled ] && echo "ok    closing the handoff tab cancels it" || { echo "FAIL  handoff after closing its tab: $st"; fails=$((fails+1)); }
+watch_off; $BX handoff -p $P --cancel --id "$ID" >/dev/null
 $BX stop -p $P >/dev/null 2>&1
 # Every x11vnc run must leave no SysV shared memory behind (they once exhausted the system limit).
 leaked=$(ipcs -mp | awk -v pids=" ${VNCPIDS[*]} " 'NR>3 && index(pids, " " $3 " ") {n++} END {print n+0}')
