@@ -30,9 +30,10 @@ T=$($BX ab -p $P -s web-b0000001 -- tab list --json | jq -r '.data.tabs[] | sele
 must $BX ab -p $P -s web-b0000001 -- tab "$T"; expect "agent selects its existing tab -> handoff tab" 0.6 example.com
 VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
 # Chrome's file picker is a window of its own, but his: typing a path in it must pick the file,
-# even after another agent's tab came up over it.
+# even after another agent opened a tab and selected one over it.
 python3 $H/keys.py "$VNC" click:960,600 pause; node $H/front.mjs "$PORT" pick example.com
 python3 $H/keys.py "$VNC" click:960,600 pause; agent_tab https://example.net/during-picker; sleep 1
+must $BX ab -p $P -s web-b0000001 -- tab "$T"; sleep 1
 python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
 [ "$(node $H/front.mjs "$PORT" picked example.com)" = hostname ] && echo "ok    his file picker keeps the keyboard" || { echo "FAIL  his file picker lost the keyboard"; fails=$((fails+1)); }
 python3 $H/keys.py "$VNC" ctrl+t;                     expect "Nand ctrl+T stays in front" 1.5 chrome://newtab

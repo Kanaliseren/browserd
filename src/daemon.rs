@@ -747,10 +747,16 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                         let here = match crate::browser::x_focus(display).await {
                             Some((top, x)) => {
                                 let mut f = f.lock().unwrap();
-                                f.dialog = (top != x && f.his_x.contains_key(&x)).then_some(top);
+                                // Forgotten only once he is back in one of his windows: another
+                                // agent's window taking the keyboard must not erase it before the snap-back.
+                                if f.his_x.contains_key(&x) {
+                                    f.dialog = (top != x).then_some(top);
+                                }
                                 let new = shown
                                     .iter()
-                                    .filter(|(t, _)| !f.start.contains(t))
+                                    // Until one window of his is known (a start tab whose page never had
+                                    // focus: a passkey or auth prompt), the start tabs may claim one too.
+                                    .filter(|(t, _)| f.his_x.is_empty() || !f.start.contains(t))
                                     .filter_map(|(_, w)| *w)
                                     .find(|w| !f.his_x.values().any(|v| v == w));
                                 match (f.his_x.get(&x).copied(), new) {

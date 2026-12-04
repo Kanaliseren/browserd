@@ -249,13 +249,22 @@ fn ab_session(profile: &str, session: &str) -> String {
 /// The CDP target id of the tab agent-browser session `session` is bound to.
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
     // Never starts the browser: a stopped profile has no session tabs.
-    let list = call("GET", "/list", json!({})).await?;
-    let live = list["running"].as_array().and_then(|r| r.iter().find(|p| p["profile"] == profile)).with_context(|| {
-        format!("profile `{profile}` isn't running, so session `{session}` has no tab; `bx ab -p {profile} -s {session} -- open <url>` first")
-    })?;
-    let ws = live["agent_ws"].as_str().context("the profile is starting or stopping; retry in a few seconds")?;
+    // A slot is briefly busy (another handoff starting, a scan): its entry then has no endpoint.
+    let mut tries = 0;
+    let ws = loop {
+        let list = call("GET", "/list", json!({})).await?;
+        let live = list["running"].as_array().and_then(|r| r.iter().find(|p| p["profile"] == profile)).with_context(|| {
+            format!("profile `{profile}` isn't running, so session `{session}` has no tab; `bx ab -p {profile} -s {session} -- open <url>` first")
+        })?;
+        match live["agent_ws"].as_str() {
+            Some(ws) => break ws.to_string(),
+            None if tries < 20 => tries += 1,
+            None => bail!("the profile is busy (starting, stopping or a handoff starting); retry in a few seconds"),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    };
     let out = tokio::process::Command::new("agent-browser")
-        .args(["--cdp", ws, "--session", &ab_session(profile, session), "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
+        .args(["--cdp", &ws, "--session", &ab_session(profile, session), "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
         .output()
         .await
         .context("agent-browser did not run")?;
