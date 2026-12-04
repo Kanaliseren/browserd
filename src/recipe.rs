@@ -123,7 +123,8 @@ fn check_args(args: &[String], at: &str) -> Result<()> {
     crate::refuse_owned(args)
 }
 
-pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit: Option<usize>) -> Result<Value> {
+pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit: Option<std::num::NonZeroUsize>) -> Result<Value> {
+    let limit = limit.map(std::num::NonZeroUsize::get);
     let path = path_of(name);
     let recipe = load(&path)?;
     let mut params = recipe.params.clone();
@@ -133,19 +134,18 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         params.insert(k.into(), v.into());
     }
     // Everything is checked before the browser is touched, so a typo never leaves a half-run page.
-    let fill_all = |args: &[String]| args.iter().map(|a| fill(a, &params)).collect::<Result<Vec<_>>>();
-    let mut steps = vec![];
-    for (i, s) in recipe.steps.iter().enumerate() {
-        check_args(&s.ab, &format!("step {}", i + 1))?;
-        steps.push(fill_all(&s.ab)?);
-    }
+    // Checked after filling, so a param's value can't add an option either. Messages show the
+    // template, never a filled-in value (a param may be a secret).
+    let render = |args: &[String], at: &str| -> Result<(String, Vec<String>)> {
+        let filled = args.iter().map(|a| fill(a, &params)).collect::<Result<Vec<_>>>()?;
+        check_args(&filled, at)?;
+        Ok((args.join(" "), filled))
+    };
+    let steps = recipe.steps.iter().enumerate().map(|(i, s)| render(&s.ab, &format!("step {}", i + 1))).collect::<Result<Vec<_>>>()?;
     let extract = match &recipe.extract {
         Some(x) => {
             let more = match &x.more {
-                Some(m) => {
-                    m.ab.iter().try_for_each(|a| check_args(a, "extract.more"))?;
-                    Some((m.ab.iter().map(|a| fill_all(a)).collect::<Result<Vec<_>>>()?, m.rounds))
-                }
+                Some(m) => Some((m.ab.iter().map(|a| render(a, "extract.more")).collect::<Result<Vec<_>>>()?, m.rounds)),
                 None => None,
             };
             let schema = jsonschema::options().should_validate_formats(true).build(&x.schema).map_err(|e| anyhow::anyhow!("extract.schema is not a valid JSON Schema: {e}"))?;
@@ -171,13 +171,13 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         )
     };
 
-    for (i, (step, args)) in recipe.steps.iter().zip(&steps).enumerate() {
+    for (i, (step, (template, args))) in recipe.steps.iter().zip(&steps).enumerate() {
         if let Err(e) = ab(args).await {
-            bail!("step {} of {} (\"{}\") failed: `{}`: {e:#}\n{}", i + 1, steps.len(), step.what, args.join(" "), repair(&format!("step {}", i + 1)));
+            bail!("step {} of {} (\"{}\") failed: `{template}`: {e:#}\n{}", i + 1, steps.len(), step.what, repair(&format!("step {}", i + 1)));
         }
     }
     let Some((js, schema, more)) = extract else {
-        return Ok(json!({ "recipe": name, "params": params, "steps": steps.len() }));
+        return Ok(json!({ "recipe": name, "steps": steps.len() }));
     };
     let key = recipe.extract.as_ref().and_then(|x| x.key.clone());
     let eval = ["eval".to_string(), "-b".into(), base64::engine::general_purpose::STANDARD.encode(&js)];
@@ -193,18 +193,19 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
             if limit.is_some_and(|l| items.len() >= l) {
                 break;
             }
+            // Every read is checked, repeats too: a card that reads differently later is a bug as well.
+            anyhow::ensure!(item.is_object(), "extract.js must return objects, got {}\n{}", short(&item), repair("extract.js"));
+            let errors: Vec<String> = schema.iter_errors(&item).take(5).map(|e| format!("{}: {e}", e.instance_path())).collect();
+            if !errors.is_empty() {
+                bail!("an item doesn't match extract.schema:\n  {}\nitem: {}\n{}", errors.join("\n  "), short(&item), repair("extract.js (or the schema, if the data really changed shape)"));
+            }
             let id = match &key {
                 Some(k) => item.get(k).filter(|v| !v.is_null()).map(Value::to_string).with_context(|| format!("an item has no `{k}` (extract.key): {}\n{}", short(&item), repair("extract.js")))?,
                 None => item.to_string(),
             };
-            if !seen.insert(id) {
-                continue;
+            if seen.insert(id) {
+                items.push(item);
             }
-            let errors: Vec<String> = schema.iter_errors(&item).take(5).map(|e| format!("{}: {e}", e.instance_path())).collect();
-            if !errors.is_empty() {
-                bail!("item {} doesn't match extract.schema:\n  {}\nitem: {}\n{}", items.len() + 1, errors.join("\n  "), short(&item), repair("extract.js (or the schema, if the data really changed shape)"));
-            }
-            items.push(item);
         }
         if items.is_empty() {
             bail!("extract found no items. If the page really has none for these params, that is the answer; otherwise the page changed.\n{}", repair("extract.js"));
@@ -227,13 +228,13 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
         round += 1;
         // A step that doesn't apply this round (a "Load more" button that only shows now and then,
         // a next-page link gone at the end) is skipped; rounds that add nothing end the loop.
-        for args in more_steps {
+        for (template, args) in more_steps {
             if let Err(e) = ab(args).await {
-                skipped = Some(format!("`{}`: {e:#}", args.join(" ")));
+                skipped = Some(format!("`{template}`: {e:#}"));
             }
         }
     };
-    Ok(json!({ "recipe": name, "params": params, "count": items.len(), "rounds": round, "stopped": stopped, "items": items }))
+    Ok(json!({ "recipe": name, "count": items.len(), "rounds": round, "stopped": stopped, "items": items }))
 }
 
 /// A value for an error message, cut to a readable length.

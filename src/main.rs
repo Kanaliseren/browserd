@@ -54,7 +54,7 @@ enum Cmd {
         params: Vec<String>,
         /// Stop once this many items are collected.
         #[arg(long)]
-        limit: Option<usize>,
+        limit: Option<std::num::NonZeroUsize>,
     },
     /// Start the profile's browser if needed; print its CDP endpoint as JSON.
     Start(P),
