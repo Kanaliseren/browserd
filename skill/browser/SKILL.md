@@ -22,7 +22,7 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 ```
 
 - Write your session name literally into every command: shell variables don't survive between tool calls. Never reuse another agent's name.
-- Everything after `--` is agent-browser; `agent-browser skills get core` documents it. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
+- Everything after `--` is agent-browser; `agent-browser skills get core` documents it, but `-p`/`-s` replace its `--session`, `--restore` and `--cdp` (the profile already keeps sign-ins), so `bx ab` refuses those. `bx ab` starts the browser if needed and always attaches to the right port, so never run `agent-browser` without it.
 - Profile `default` is Nand's identity, shared by all agents, and keeps his sign-ins. Use another profile only for a second account on the same site, and then pass the same `-p <name>` to every bx command (`ab`, `check`, `handoff`, `wait`).
 - Never launch your own Chrome, Playwright or Puppeteer browser for this; that is what gets caught.
 - Each of your tabs opens in a window of its own, so it renders even while other windows cover it. For pixels use `bx shot -s <name> /tmp/<name>-1.png` (a new file each time, owner-only). Never run `tab keep live`: it makes your tab claim focus and breaks Nand's handoffs.

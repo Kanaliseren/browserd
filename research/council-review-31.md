@@ -19,3 +19,9 @@ Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, wh
 
 
 ## Results
+Sol 8: (1) a `namespace` in agent-browser's config.json (and a forwarded `--session`) hid sessions from check/handoff: bx now pins AGENT_BROWSER_NAMESPACE=bx (the variable beats the config file, probed) and refuses options it owns. (2) check/handoff/shot queued a `tab list` behind the session's running command (7.5 s behind a `wait`): `session_tab` reads the session's `.target` file (agent-browser updates its targetId on every switch, probed) and checks it against `Target.getTargets`; no agent-browser call. (3) the option guard refused fill values like `--namespace=x`: only arguments before agent-browser's own `--` are checked.
+Opus 8: agent-browser's core skill tells agents to pass `--session` and `--restore`; a second `--session` broke handoff, and `--restore` saved the whole profile's cookies in plaintext under ~/.agent-browser/sessions for 30 days. `bx ab` refuses --session, --namespace, --cdp, --auto-connect, --restore, --session-name, --state, --no-pin-tab (and `=` forms) and clears their variables (AGENT_BROWSER_SESSION, _SESSION_NAME, _RESTORE, _RESTORE_SAVE, _STATE, _CDP, _AUTO_CONNECT, _PROVIDER); the skill says so. Harness cases for each.
+
+Results: d1de166 fails 14 (the new cases, plus later cases once its sessions land in the config namespace); new build 0 failures in 2 runs. Deployed; google-signin bench passes.
+
+Loop stopped here (Nand, via thread "Slow Agent Progress Check"): scores have plateaued around 8 since round 23 and the findings are rare live-view races. Next: real use on Meta Ads Manager, LinkedIn and a Google service, then one pass that deletes handoff/focus code toward a single rule (while Nand is in a live view, other agents' commands on that profile wait).

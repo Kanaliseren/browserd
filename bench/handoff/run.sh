@@ -14,7 +14,7 @@ export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) BX_LIVE_PORT=0 BX_LIVE_USE
 chmod 700 "$XDG_RUNTIME_DIR"
 # bx keeps agent-browser's sessions here (in the private runtime dir), so `close --all` below never
 # reaches real agents' sessions.
-export AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/browserd/ab; unset AGENT_BROWSER_SESSION AGENT_BROWSER_NAMESPACE
+export AGENT_BROWSER_SOCKET_DIR=$XDG_RUNTIME_DIR/browserd/ab AGENT_BROWSER_NAMESPACE=bx; unset AGENT_BROWSER_SESSION
 $BX serve >"$XDG_RUNTIME_DIR/serve.log" 2>&1 & SP=$!
 P=handoff-test; fails=0
 VNCPIDS=()   # this test's x11vnc processes; only their shared memory counts as a leak
@@ -160,11 +160,24 @@ $BX handoff -p bare --url example.org >/dev/null 2>&1 || [ "$($BX list | jq '[.r
 $BX check -p bare -s web-x >/dev/null 2>&1 || [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" != 0 ] \
   && { echo "FAIL  check -s on a stopped profile started it or passed"; fails=$((fails+1)); } || echo "ok    check -s on a stopped profile fails without starting it"
 $BX handoff -p $P -s web-typo0001 >/dev/null 2>&1 && { echo "FAIL  handoff on a session with no page was accepted"; fails=$((fails+1)); } || echo "ok    handoff refuses a session with no page (typo)"
-# An agent's own agent-browser namespace doesn't hide its session from bx.
+# An agent's own agent-browser namespace (variable or config file) doesn't hide its session from bx.
+mkdir -p "$HOME/.agent-browser"; echo '{"namespace":"cfg-ns"}' > "$HOME/.agent-browser/config.json"
 must env AGENT_BROWSER_NAMESPACE=agent-ns $BX ab -p $P -s web-ns000001 -- open https://example.com/ns
 AGENT_BROWSER_NAMESPACE=other-ns $BX check -p $P -s web-ns000001 >/dev/null 2>&1 && echo "ok    check finds a session opened under an agent-browser namespace" \
   || { echo "FAIL  check lost a session opened under an agent-browser namespace"; fails=$((fails+1)); }
 $BX ab -p $P -s web-ns000002 -- --namespace x open https://example.com/ns2 >/dev/null 2>&1 && { echo "FAIL  bx ab accepted --namespace"; fails=$((fails+1)); } || echo "ok    bx ab refuses agent-browser's --namespace"
+$BX ab -p $P -s web-ns000002 -- open https://example.com/ns2 --session other >/dev/null 2>&1 && { echo "FAIL  bx ab accepted --session"; fails=$((fails+1)); } || echo "ok    bx ab refuses a second --session"
+# --restore (or its variable) would save the whole profile's cookies to a plaintext file.
+$BX ab -p $P -s web-ns000002 -- --restore open https://example.com/ns2 >/dev/null 2>&1 && { echo "FAIL  bx ab accepted --restore"; fails=$((fails+1)); } || echo "ok    bx ab refuses --restore"
+AGENT_BROWSER_RESTORE=1 $BX ab -p $P -s web-ns000001 -- eval 1 >/dev/null 2>&1
+[ -z "$(ls -A "$HOME/.agent-browser/sessions" 2>/dev/null)" ] && echo "ok    AGENT_BROWSER_RESTORE saves no cookies" || { echo "FAIL  AGENT_BROWSER_RESTORE saved a session file"; fails=$((fails+1)); }
+must $BX ab -p $P -s web-ns000001 -- eval "document.body.innerHTML = '<input id=x>'"
+$BX ab -p $P -s web-ns000001 -- fill '#x' -- '--namespace=dummy' >/dev/null 2>&1 && [ "$($BX ab -p $P -s web-ns000001 -- eval 'x.value' 2>&1 | tr -d '"')" = --namespace=dummy ] \
+  && echo "ok    a fill value that looks like --namespace passes" || { echo "FAIL  a fill value '--namespace=dummy' was refused"; fails=$((fails+1)); }
+# check doesn't wait for the session's running command.
+$BX ab -p $P -s web-ns000001 -- wait 8000 >/dev/null 2>&1 & WP=$!; sleep 1
+t0=$(date +%s%N); $BX check -p $P -s web-ns000001 >/dev/null 2>&1; ms=$(( ($(date +%s%N) - t0) / 1000000 )); wait $WP
+[ $ms -lt 3000 ] && echo "ok    check doesn't wait behind the session's running command (${ms} ms)" || { echo "FAIL  check waited ${ms} ms behind the session's command"; fails=$((fails+1)); }
 n0=$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.type == "page")] | length')
 $BX check -p $P -s web-typo0002 >/dev/null 2>&1 && { echo "FAIL  check on a typo'd session was accepted"; fails=$((fails+1)); } \
   || { [ "$(curl -s "http://127.0.0.1:$PORT/json" | jq '[.[] | select(.type == "page")] | length')" = "$n0" ] && echo "ok    check refuses a typo'd session without opening a tab" || { echo "FAIL  check on a typo'd session opened a tab"; fails=$((fails+1)); }; }

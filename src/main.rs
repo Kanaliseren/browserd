@@ -155,9 +155,14 @@ async fn run() -> Result<()> {
         }
         Cmd::Ab { p, session, args } => {
             use std::os::unix::process::CommandExt;
-            // Its own namespace would put the session where `bx check/handoff` can't find it.
-            if args.iter().any(|a| a == "--namespace" || a.starts_with("--namespace=")) {
-                bail!("`bx ab` doesn't take agent-browser's --namespace: sessions are already scoped by profile; drop it");
+            // bx owns the session and browser: these would move the session where `bx
+            // check/handoff/shot` can't find it, onto another browser, or save the whole profile's
+            // cookies in a plaintext file (`--restore`; the profile keeps sign-ins already). Only
+            // options count: after agent-browser's own `--` come values (a fill).
+            const OWNED: [&str; 8] = ["--session", "--namespace", "--cdp", "--auto-connect", "--restore", "--session-name", "--state", "--no-pin-tab"];
+            let opts = args.iter().take_while(|a| *a != "--");
+            if let Some(a) = opts.into_iter().find(|a| OWNED.iter().any(|f| a == f || a.starts_with(&format!("{f}=")))) {
+                bail!("`bx ab` doesn't take {}: -p and -s pick the browser and session, and the profile keeps sign-ins; drop it", a.split('=').next().unwrap_or(a));
             }
             let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
             let err = agent_browser()
@@ -248,11 +253,18 @@ fn ab_dir() -> std::path::PathBuf {
     daemon::run_dir().join("ab")
 }
 
-/// agent-browser for `bx`: its sessions' state always in `ab_dir`, whatever socket dir or
-/// namespace the agent's environment sets, so `session_tab` finds them.
+/// agent-browser's namespace for `bx`'s sessions (the variable beats one in its config file).
+const AB_NAMESPACE: &str = "bx";
+
+/// agent-browser for `bx`: its sessions' state always under `ab_dir` and `AB_NAMESPACE`, whatever
+/// the agent's environment or agent-browser config sets, so `session_tab` finds them.
 pub fn agent_browser() -> std::process::Command {
     let mut c = std::process::Command::new("agent-browser");
-    c.env("AGENT_BROWSER_SOCKET_DIR", ab_dir()).env_remove("AGENT_BROWSER_NAMESPACE");
+    c.env("AGENT_BROWSER_SOCKET_DIR", ab_dir()).env("AGENT_BROWSER_NAMESPACE", AB_NAMESPACE);
+    // The variable forms of the options `bx ab` refuses.
+    for v in ["SESSION", "SESSION_NAME", "RESTORE", "RESTORE_SAVE", "STATE", "CDP", "AUTO_CONNECT", "PROVIDER"].map(|v| format!("AGENT_BROWSER_{v}")) {
+        c.env_remove(v);
+    }
     c
 }
 
@@ -265,11 +277,15 @@ fn ab_session(profile: &str, session: &str) -> String {
 
 /// The CDP target id of the tab agent-browser session `session` is bound to.
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
-    // agent-browser keeps `<session>.target` for every session that opened a tab; asking it about
-    // an unknown one (a typo) would open a blank tab for it.
-    if !ab_dir().join(format!("{}.target", ab_session(profile, session))).exists() {
-        bail!("no session `{session}` on profile `{profile}` (typo in the name?); `bx ab -s {session} -- open <url>` first");
-    }
+    // agent-browser saves each session's tab in `<session>.target`. Reading it, rather than asking
+    // agent-browser (which waits for the session's running command, and opens a blank tab for an
+    // unknown session), also catches a typo.
+    let file = ab_dir().join("namespaces").join(AB_NAMESPACE).join("run").join(format!("{}.target", ab_session(profile, session)));
+    let saved: Value = std::fs::read(&file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .with_context(|| format!("no session `{session}` on profile `{profile}` (typo in the name?); `bx ab -s {session} -- open <url>` first"))?;
+    let id = saved["targetId"].as_str().context("unexpected agent-browser session file")?;
     // Never starts the browser: a stopped profile has no session tabs.
     // A slot is briefly busy (another handoff starting, a scan): its entry then has no endpoint.
     let mut tries = 0;
@@ -278,26 +294,19 @@ async fn session_tab(profile: &str, session: &str) -> Result<String> {
         let live = list["running"].as_array().and_then(|r| r.iter().find(|p| p["profile"] == profile)).with_context(|| {
             format!("profile `{profile}` isn't running, so session `{session}` has no tab; `bx ab -p {profile} -s {session} -- open <url>` first")
         })?;
-        match live["agent_ws"].as_str() {
+        match live["ws"].as_str() {
             Some(ws) => break ws.to_string(),
             None if tries < 20 => tries += 1,
             None => bail!("the profile is busy (starting, stopping or a handoff starting); retry in a few seconds"),
         }
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     };
-    let out = tokio::process::Command::from(agent_browser())
-        .args(["--cdp", &ws, "--session", &ab_session(profile, session), "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
-        .output()
-        .await
-        .context("agent-browser did not run")?;
-    let list: Value = serde_json::from_slice(&out.stdout).context("unexpected `tab list --json` output")?;
-    let tabs = list["data"]["tabs"].as_array().context("no tabs in `tab list --json`")?;
-    let tab = tabs.iter().find(|t| t["active"] == true).context("session has no tab; `bx ab -s <session> -- tab new <url>` first")?;
-    // A session that never opened a page (often a typo in its name) lands on the shared blank tab.
+    let pages = cdp::Cdp::connect(&ws).await?.pages().await?;
+    let tab = pages.iter().find(|t| t["targetId"] == id).with_context(|| format!("session `{session}`'s tab was closed; `bx ab -s {session} -- tab new <url>` first"))?;
     if matches!(tab["url"].as_str(), None | Some("" | "about:blank" | "chrome://newtab/" | "chrome://new-tab-page/")) {
-        bail!("session `{session}` has no page open (typo in the name?); `bx ab -s {session} -- open <url>` first");
+        bail!("session `{session}` has no page open; `bx ab -s {session} -- open <url>` first");
     }
-    Ok(tab["targetId"].as_str().context("tab without targetId")?.to_string())
+    Ok(id.to_string())
 }
 
 /// One HTTP/1.1 request to the service's unix socket (axum answers JSON with Content-Length).
