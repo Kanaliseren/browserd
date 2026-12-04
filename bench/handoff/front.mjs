@@ -5,6 +5,8 @@
 //   node front.mjs <port> shrink <text>   makes that tab's window 500x550 at (100,160), as a sized popup
 //   node front.mjs <port> pick <text>     that tab becomes one big file input (he clicks it)
 //   node front.mjs <port> picked <text>   prints the name of the file he picked there
+//   node front.mjs <port> field <text>    that tab becomes one focused text field
+//   node front.mjs <port> value <text>    prints what was typed into it
 //   node front.mjs <port> alert <text>    that tab opens a confirm() once it gets focus (agent-browser leaves those open)
 const [port, cmd, arg] = process.argv.slice(2);
 const pages = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter(p => p.type === "page");
@@ -31,6 +33,14 @@ if (cmd === "pick") {
 }
 if (cmd === "picked") {
   console.log(await evalIn(pages.find(p => p.url.includes(arg)), "f.files[0]?.name ?? 'none'"));
+  process.exit(0);
+}
+if (cmd === "field") {
+  await evalIn(pages.find(p => p.url.includes(arg)), "document.body.innerHTML = '<input id=k>'; k.focus(), 1");
+  process.exit(0);
+}
+if (cmd === "value") {
+  console.log(await evalIn(pages.find(p => p.url.includes(arg)), "k.value"));
   process.exit(0);
 }
 if (cmd === "alert") { // the tab opens an alert, which takes the keyboard from every page

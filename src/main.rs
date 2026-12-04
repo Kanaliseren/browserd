@@ -248,9 +248,14 @@ fn ab_session(profile: &str, session: &str) -> String {
 
 /// The CDP target id of the tab agent-browser session `session` is bound to.
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
-    let v = call("POST", "/start", json!({ "profile": profile })).await?;
+    // Never starts the browser: a stopped profile has no session tabs.
+    let list = call("GET", "/list", json!({})).await?;
+    let live = list["running"].as_array().and_then(|r| r.iter().find(|p| p["profile"] == profile)).with_context(|| {
+        format!("profile `{profile}` isn't running, so session `{session}` has no tab; `bx ab -p {profile} -s {session} -- open <url>` first")
+    })?;
+    let ws = live["agent_ws"].as_str().context("the profile is starting or stopping; retry in a few seconds")?;
     let out = tokio::process::Command::new("agent-browser")
-        .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", &ab_session(profile, session), "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
+        .args(["--cdp", ws, "--session", &ab_session(profile, session), "--pin-tab", "--idle-timeout", "10m", "tab", "list", "--json"])
         .output()
         .await
         .context("agent-browser did not run")?;

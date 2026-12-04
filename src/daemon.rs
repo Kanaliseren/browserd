@@ -159,7 +159,8 @@ async fn tailscale_self() -> Option<Value> {
     let cmd = tokio::process::Command::new("tailscale").args(["status", "--json"]).kill_on_drop(true).output();
     let out = tokio::time::timeout(Duration::from_secs(5), cmd).await.ok()?.ok()?;
     let v: Value = serde_json::from_slice(&out.stdout).ok()?;
-    v["Self"]["DNSName"].is_string().then(|| STATUS.get_or_init(|| v).clone())
+    // Empty until tailscaled has its network map: not worth keeping.
+    v["Self"]["DNSName"].as_str().is_some_and(|n| !n.trim_end_matches('.').is_empty()).then(|| STATUS.get_or_init(|| v).clone())
 }
 
 /// The tailnet HTTPS address the live view is published on. None while tailscale doesn't answer:
@@ -528,7 +529,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             let active = Arc::new(AtomicBool::new(true));
             if let Some((family, last)) = start {
                 let known = pages.iter().filter_map(|p| p["targetId"].as_str().map(String::from)).collect();
-                let front = Front { family, last, known, his_x: HashMap::new(), seen: None };
+                let front = Front { start: family.clone(), family, last, known, his_x: HashMap::new(), seen: None, guessed: Default::default(), dialog: None };
                 let (cdp, display) = (live.browser.cdp.clone(), live.browser.display);
                 tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), front, cdp, display, active.clone()));
             }
@@ -591,6 +592,14 @@ struct Front {
     /// A pair seen once: learned only if the next tick sees it too, since an agent's new window
     /// holds the keyboard for a few ms while his page still reports focus.
     seen: Option<(u32, i64)>,
+    /// `his_x` entries only guessed (an unknown X window holding a new window of his): page focus
+    /// overrides them.
+    guessed: std::collections::HashSet<u32>,
+    /// The family the handoff started with: its windows are never guessed (an agent's sign-in
+    /// popup covers its opener, so another agent's window would be the only candidate).
+    start: Vec<String>,
+    /// His dialog of Chrome's own (file picker) holding the keyboard: it comes back on top too.
+    dialog: Option<u32>,
 }
 
 impl Front {
@@ -646,10 +655,13 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                     f.adopt(tid);
                     continue;
                 }
-                f.back()
+                (f.back(), f.dialog)
             };
             if on(&a) {
-                let _ = c.call("Target.activateTarget", json!({ "targetId": back }), None).await;
+                let _ = c.call("Target.activateTarget", json!({ "targetId": back.0 }), None).await;
+                if let Some(d) = back.1 {
+                    crate::browser::x_raise(display, d).await;
+                }
             }
         }
     };
@@ -704,12 +716,18 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                 match his.iter().find(|(_, visible, focus)| *visible && *focus) {
                     Some((t, ..)) => {
                         let (x, w) = (crate::browser::x_focus(display).await, window(t).await);
-                        let mut f = f.lock().unwrap();
+                        let x = x.map(|(_, owner)| owner);
+                        let mut guard = f.lock().unwrap();
+                        let f = &mut *guard;
                         f.last = t.clone();
-                        // A Chrome window keeps its X window for life: the first one learned stays.
+                        f.dialog = None;
+                        // A Chrome window keeps its X window for life: the first one learned stays,
+                        // replacing any guess.
                         if let (Some(x), Some(w)) = (x, w) {
-                            if f.seen == Some((x, w)) && !f.his_x.values().any(|v| *v == w) {
+                            if f.seen == Some((x, w)) && !f.his_x.iter().any(|(k, v)| *v == w && !f.guessed.contains(k)) {
+                                f.his_x.retain(|_, v| *v != w);
                                 f.his_x.insert(x, w);
+                                f.guessed.remove(&x);
                             }
                             f.seen = Some((x, w));
                         }
@@ -727,16 +745,22 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                         // The window holding the keyboard: one of his, or a new one with a tab of his
                         // (ctrl+N), else another agent's (its dialog). Unknown if X can't tell.
                         let here = match crate::browser::x_focus(display).await {
-                            Some(x) => {
+                            Some((top, x)) => {
                                 let mut f = f.lock().unwrap();
-                                let mapped = f.his_x.get(&x).copied();
-                                let new = || shown.iter().filter_map(|(_, w)| *w).find(|w| !f.his_x.values().any(|v| v == w));
-                                match mapped.or_else(new) {
-                                    Some(w) => {
+                                f.dialog = (top != x && f.his_x.contains_key(&x)).then_some(top);
+                                let new = shown
+                                    .iter()
+                                    .filter(|(t, _)| !f.start.contains(t))
+                                    .filter_map(|(_, w)| *w)
+                                    .find(|w| !f.his_x.values().any(|v| v == w));
+                                match (f.his_x.get(&x).copied(), new) {
+                                    (Some(w), _) => Some(Some(w)),
+                                    (None, Some(w)) => {
                                         f.his_x.insert(x, w);
+                                        f.guessed.insert(x);
                                         Some(Some(w))
                                     }
-                                    None => Some(None),
+                                    (None, None) => Some(None),
                                 }
                             }
                             None => None,
@@ -762,8 +786,14 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                 }
             }
             if intruder && on(&a) {
-                let back = f.lock().unwrap().back();
+                let (back, dialog) = {
+                    let f = f.lock().unwrap();
+                    (f.back(), f.dialog)
+                };
                 let _ = c.call("Target.activateTarget", json!({ "targetId": back }), None).await;
+                if let Some(d) = dialog {
+                    crate::browser::x_raise(display, d).await;
+                }
             }
         }
     };

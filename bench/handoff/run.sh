@@ -29,9 +29,11 @@ must $BX ab -p $P -s web-b0000001 -- open https://example.net/; expect "agent ta
 T=$($BX ab -p $P -s web-b0000001 -- tab list --json | jq -r '.data.tabs[] | select(.active) | .tabId')
 must $BX ab -p $P -s web-b0000001 -- tab "$T"; expect "agent selects its existing tab -> handoff tab" 0.6 example.com
 VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
-# Chrome's file picker is a window of its own, but his: typing a path in it must pick the file.
+# Chrome's file picker is a window of its own, but his: typing a path in it must pick the file,
+# even after another agent's tab came up over it.
 python3 $H/keys.py "$VNC" click:960,600 pause; node $H/front.mjs "$PORT" pick example.com
-python3 $H/keys.py "$VNC" click:960,600 pause ctrl+l pause '/etc/hostname\n'; sleep 1.5
+python3 $H/keys.py "$VNC" click:960,600 pause; agent_tab https://example.net/during-picker; sleep 1
+python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
 [ "$(node $H/front.mjs "$PORT" picked example.com)" = hostname ] && echo "ok    his file picker keeps the keyboard" || { echo "FAIL  his file picker lost the keyboard"; fails=$((fails+1)); }
 python3 $H/keys.py "$VNC" ctrl+t;                     expect "Nand ctrl+T stays in front" 1.5 chrome://newtab
 agent_tab https://example.edu/;                       expect "agent tab -> Nand's new tab" 1.5 chrome://newtab
@@ -83,6 +85,8 @@ $BX handoff -p $P --cancel --id "$ID" >/dev/null
 $BX stop -p bare >/dev/null 2>&1
 $BX handoff -p bare >/dev/null 2>&1 && { echo "FAIL  handoff without a tab was accepted"; fails=$((fails+1)); } \
   || { [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" = 0 ] && echo "ok    handoff needs a tab, and starts nothing without one" || { echo "FAIL  bare handoff started a browser"; fails=$((fails+1)); }; }
+$BX check -p bare -s web-x >/dev/null 2>&1 || [ "$($BX list | jq '[.running[] | select(.profile == "bare")] | length')" != 0 ] \
+  && { echo "FAIL  check -s on a stopped profile started it or passed"; fails=$((fails+1)); } || echo "ok    check -s on a stopped profile fails without starting it"
 $BX handoff -p $P -s web-typo0001 >/dev/null 2>&1 && { echo "FAIL  handoff on a session with no page was accepted"; fails=$((fails+1)); } || echo "ok    handoff refuses a session with no page (typo)"
 # Agents' tabs have windows of their own, so a tab under other windows still renders.
 S=$XDG_RUNTIME_DIR/shot.png; t0=$(date +%s%N); $BX shot -p $P -s web-a0000001 "$S" >/dev/null 2>&1; ms=$(( ($(date +%s%N) - t0) / 1000000 ))
@@ -106,6 +110,13 @@ must $BX ab -p $P -s web-a0000005 -- eval "document.body.innerHTML = '<button id
 must $BX ab -p $P -s web-a0000005 -- click '#go'; agent_tab https://example.net/other2; sleep 1
 ID=$($BX handoff -p $P -s web-a0000005 | jq -r .id); note_vnc; expect "agent's popup stays in front at handoff" 1 example.org/oauth
 agent_tab https://example.org/later;                  expect "agent tab -> the popup" 1.5 example.org/oauth
+# He never touched the opener (the popup covers it): another agent's dialog window must not be
+# taken for it, and his typing stays in the popup.
+node $H/front.mjs "$PORT" field example.org/oauth; python3 $H/keys.py "$VNC" abc
+agent_tab https://example.net/oauth-dialog; sleep 1
+node $H/front.mjs "$PORT" alert oauth-dialog; node $H/front.mjs "$PORT" activate oauth-dialog; sleep 1.5
+python3 $H/keys.py "$VNC" xyz; sleep 0.5
+[ "$(node $H/front.mjs "$PORT" value example.org/oauth)" = abcxyz ] && echo "ok    agent's popup handoff: another agent's dialog -> his keys stay in the popup" || { echo "FAIL  agent's popup handoff: another agent's dialog took his keys"; fails=$((fails+1)); }
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 # Right after a cancel (well inside the focus task's old 500 ms poll), another tab takes the screen.
 node $H/front.mjs "$PORT" activate example.edu;        expect "a cancelled handoff no longer takes the screen" 1 example.edu

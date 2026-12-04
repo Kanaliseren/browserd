@@ -157,12 +157,16 @@ impl Browser {
     }
 }
 
-/// The top-level X window holding the keyboard on `display`, or the window it belongs to for a
-/// dialog of Chrome's own (file picker, print: `WM_TRANSIENT_FOR`). With no window manager, Chrome
-/// gives the keyboard to its active window, so this tells which window he is in when no page has
-/// focus (an address bar or a dialog has it). Raw X11; Xvfb runs without auth.
-pub async fn x_focus(display: u32) -> Option<u32> {
-    let ask = async {
+/// A raw X11 connection to a profile's Xvfb (it runs without auth): just the few requests the
+/// handoff needs to tell which window holds the keyboard.
+struct X(tokio::net::UnixStream);
+
+fn u32_at(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+impl X {
+    async fn open(display: u32) -> Option<X> {
         let mut s = tokio::net::UnixStream::connect(format!("/tmp/.X11-unix/X{display}")).await.ok()?;
         // Little-endian, protocol 11.0, no auth.
         s.write_all(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0]).await.ok()?;
@@ -173,30 +177,42 @@ pub async fn x_focus(display: u32) -> Option<u32> {
         }
         let mut setup = vec![0u8; u16::from_le_bytes([head[6], head[7]]) as usize * 4];
         s.read_exact(&mut setup).await.ok()?;
-        let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
-        // One request, its reply: the 32-byte head and any extra data (an error has none).
-        let mut ask = async |req: Vec<u8>| {
-            s.write_all(&req).await.ok()?;
-            let mut head = [0u8; 32];
-            s.read_exact(&mut head).await.ok()?;
-            if head[0] != 1 {
-                return None;
-            }
-            let mut extra = vec![0u8; u32_at(&head, 4) as usize * 4];
-            s.read_exact(&mut extra).await.ok()?;
-            Some((head, extra))
-        };
-        let words = |op: u8, args: &[u32]| {
-            let mut r = vec![op, 0];
-            r.extend((1 + args.len() as u16).to_le_bytes());
-            args.iter().for_each(|a| r.extend(a.to_le_bytes()));
-            r
-        };
-        let (reply, _) = ask(words(43, &[])).await?; // GetInputFocus
+        Some(X(s))
+    }
+
+    async fn send(&mut self, op: u8, data: u8, args: &[u32]) -> Option<()> {
+        let mut r = vec![op, data];
+        r.extend((1 + args.len() as u16).to_le_bytes());
+        args.iter().for_each(|a| r.extend(a.to_le_bytes()));
+        self.0.write_all(&r).await.ok()
+    }
+
+    /// A request with a reply: its 32-byte head and any extra data (an error has none).
+    async fn ask(&mut self, op: u8, args: &[u32]) -> Option<([u8; 32], Vec<u8>)> {
+        self.send(op, 0, args).await?;
+        let mut head = [0u8; 32];
+        self.0.read_exact(&mut head).await.ok()?;
+        if head[0] != 1 {
+            return None;
+        }
+        let mut extra = vec![0u8; u32_at(&head, 4) as usize * 4];
+        self.0.read_exact(&mut extra).await.ok()?;
+        Some((head, extra))
+    }
+}
+
+/// The keyboard on `display`: (its top-level X window, the window that one belongs to). They
+/// differ for a dialog of Chrome's own (file picker, print: `WM_TRANSIENT_FOR`). With no window
+/// manager, Chrome gives the keyboard to its active window, so this tells which window he is in
+/// when no page has focus (an address bar or a dialog has it).
+pub async fn x_focus(display: u32) -> Option<(u32, u32)> {
+    let ask = async {
+        let mut x = X::open(display).await?;
+        let (reply, _) = x.ask(43, &[]).await?; // GetInputFocus
         let mut w = u32_at(&reply, 8);
         // Up to the top-level window (a child of the root): QueryTree gives root and parent.
         for _ in 0..8 {
-            let (tree, _) = ask(words(15, &[w])).await?;
+            let (tree, _) = x.ask(15, &[w]).await?;
             let (root, parent) = (u32_at(&tree, 8), u32_at(&tree, 12));
             if parent == root || parent == 0 {
                 break;
@@ -204,12 +220,24 @@ pub async fn x_focus(display: u32) -> Option<u32> {
             w = parent;
         }
         // GetProperty(w, WM_TRANSIENT_FOR = 68, type WINDOW = 33, offset 0, length 1).
-        match ask(words(20, &[w, 68, 33, 0, 1])).await? {
-            (prop, data) if prop[1] == 32 && data.len() >= 4 && u32_at(&data, 0) != 0 => Some(u32_at(&data, 0)),
-            _ => Some(w),
+        match x.ask(20, &[w, 68, 33, 0, 1]).await? {
+            (prop, data) if prop[1] == 32 && data.len() >= 4 && u32_at(&data, 0) != 0 => Some((w, u32_at(&data, 0))),
+            _ => Some((w, w)),
         }
     };
     tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
+}
+
+/// Puts `window` (his file picker) back on top with the keyboard, after his browser window was
+/// raised over another agent's.
+pub async fn x_raise(display: u32, window: u32) {
+    let go = async {
+        let mut x = X::open(display).await?;
+        x.send(12, 0, &[window, 0x40, 0]).await?; // ConfigureWindow: stack mode Above
+        x.send(42, 2, &[window, 0]).await?; // SetInputFocus, revert to parent, now
+        x.ask(43, &[]).await // a reply: both were handled
+    };
+    let _ = tokio::time::timeout(Duration::from_millis(300), go).await;
 }
 
 /// Xvfb on a display it picks itself (`-displayfd`), so concurrent launches never collide.

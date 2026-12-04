@@ -83,5 +83,8 @@ pub fn totp(name: &str) -> Result<String> {
         let bytes = totp_rs::Secret::Encoded(seed.replace(' ', "").to_uppercase()).to_bytes().map_err(|_| bad())?;
         totp_rs::TOTP::new_unchecked(totp_rs::Algorithm::SHA1, 6, 1, 30, bytes, None, String::new())
     };
+    if t.secret.is_empty() {
+        return Err(bad());
+    }
     Ok(t.generate_current()?)
 }
