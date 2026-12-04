@@ -152,3 +152,5 @@ Chrome 158 on Xvfb with the Radeon 780M (user ACL on `/dev/dri/renderD128`, `mes
 Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scroll, 2 runs each) cost the same CPU either way: layout and JS dominate, not drawing.
 
 bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
+
+Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
