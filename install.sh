@@ -40,13 +40,15 @@ missing=$(for p in xvfb x11vnc novnc curl; do dpkg-query -W -f='${Status}' "$p" 
 if [ ! -e ~/.local/opt/google-chrome ]; then
   curl -fsSLo "$tmp/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
   deps="$deps, $(dpkg-deb -f "$tmp/chrome.deb" Depends)"
-  missing="$missing chrome-libraries"
+  # Already there when another user on this server installed browserd: then no sudo is needed.
+  sim=$(apt-get -s satisfy "$deps" 2>/dev/null) && ! grep -q '^Inst ' <<<"$sim" || missing="$missing chrome-libraries"
 fi
 if [ -n "${missing// }" ]; then
   say "Installing packages (sudo): $(echo $missing)"
   # `satisfy` resolves Chrome's dependency string as written, renamed packages included
   # (Ubuntu 24.04's libasound2 is provided by libasound2t64).
-  sudo apt-get update -qq && sudo apt-get satisfy -y -qq --no-install-recommends "$deps"
+  { sudo apt-get update -qq && sudo apt-get satisfy -y -qq --no-install-recommends "$deps"; } ||
+    die "couldn't install packages. Someone with sudo can run: sudo apt-get satisfy --no-install-recommends '$deps'; then run this again"
 fi
 
 # agent-browser, which agents drive the browser with.
@@ -81,17 +83,29 @@ for d in ~/.claude/skills ~/.agents/skills; do mkdir -p "$d" && ln -sfn "$APP/sk
 if ! loginctl show-user "$(id -un)" -p Linger 2>/dev/null | grep -q yes; then
   loginctl enable-linger "$(id -un)" 2>/dev/null || echo "note: run 'sudo loginctl enable-linger $(id -un)' so browserd keeps running after you log out"
 fi
+# Live-view ports. On a server where another user runs browserd, the defaults (7651, tailnet 8446)
+# are taken: use the next pair free both locally and on the tailnet (Serve listens there).
+live=7651 https=8446
+if [ -z "$installed" ] && ! grep -qs BX_LIVE_PORT "$UNITS"/browserd.service.d/*.conf; then
+  while ss -Hltn | awk '{print $4}' | grep -Eq ":($live|$https)\$"; do live=$((live + 1)) https=$((https + 1)); done
+  if [ "$live" != 7651 ]; then
+    mkdir -p "$UNITS/browserd.service.d"
+    printf '[Service]\nEnvironment=BX_LIVE_PORT=%s\nEnvironment=BX_LIVE_HTTPS_PORT=%s\n' "$live" "$https" > "$UNITS/browserd.service.d/ports.conf"
+  fi
+fi
 systemctl --user daemon-reload
 systemctl --user enable -q --now update-chrome.timer browserd-update.timer
 if [ "$running" = 1 ]; then systemctl --user restart browserd; else systemctl --user enable -q --now browserd; fi
 say "browserd $latest is running. Agents find it through the 'browser' skill."
 
 if [ -z "$installed" ]; then
-  cat <<'EOF'
+  cat <<EOF
 
-Live views (for CAPTCHAs and logins only you can do) are reached over Tailscale:
-  sudo tailscale serve --bg --https=8446 http://127.0.0.1:7651
-If this machine is a tagged Tailscale node, also tell browserd who may open them:
+Live views (for CAPTCHAs and logins only you can do) are reached over Tailscale. Run this, or
+ask someone with sudo on this server to:
+  sudo tailscale serve --bg --https=$https http://127.0.0.1:$live
+If this machine is a tagged Tailscale node (or shared with other users), also tell browserd
+your tailnet login, the only one that may open your live views:
   mkdir -p ~/.config/systemd/user/browserd.service.d
   printf '[Service]\nEnvironment=BX_LIVE_USER=<you>@github\n' > ~/.config/systemd/user/browserd.service.d/live-user.conf
   systemctl --user daemon-reload && systemctl --user restart browserd
