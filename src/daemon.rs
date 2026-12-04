@@ -678,18 +678,36 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
             }
             if !intruder {
                 // Visible isn't enough: another window can be visible beside his and hold the keyboard.
-                let has_focus = async |tabs: Vec<String>| {
-                    let checks = tabs.iter().map(|t| c.eval(t, IN_FRONT, Duration::from_millis(300)));
-                    let fronts = futures_util::future::join_all(checks).await;
-                    tabs.into_iter().zip(fronts).find(|(_, r)| r.as_ref().is_ok_and(|v| *v == true)).map(|(t, _)| t)
+                // (tab, visible, has the keyboard) per tab.
+                let states = async |tabs: Vec<String>| {
+                    let expr = "[document.visibilityState === 'visible', document.hasFocus()]";
+                    let checks = tabs.iter().map(|t| c.eval(t, expr, Duration::from_millis(300)));
+                    let got = futures_util::future::join_all(checks).await;
+                    tabs.into_iter().zip(got).map(|(t, r)| {
+                        let v = r.unwrap_or_default();
+                        (t, v[0] == true, v[1] == true)
+                    })
+                    .collect::<Vec<_>>()
                 };
-                match has_focus(family.clone()).await {
-                    Some(t) => f.lock().unwrap().last = t,
+                let his = states(family.clone()).await;
+                match his.iter().find(|(_, visible, focus)| *visible && *focus) {
+                    Some((t, ..)) => f.lock().unwrap().last = t.clone(),
                     // No page of his has the keyboard: another tab took it, or he is in Chrome's own
                     // UI (the address bar, a menu), where no page has it. Only the first is a takeover.
                     None => {
+                        // He may have switched tabs on the way (ctrl+Tab, then ctrl+L): his tab is the
+                        // visible one of his in the window he was in (a window shows only its selected tab).
+                        let window = async |t: &str| c.call("Browser.getWindowForTarget", json!({ "targetId": t }), None).await.ok().map(|w| w["windowId"].clone());
+                        let last = f.lock().unwrap().last.clone();
+                        let here = window(&last).await;
+                        for (t, visible, _) in his.iter().filter(|(t, ..)| *t != last) {
+                            if *visible && here.is_some() && window(t).await == here {
+                                f.lock().unwrap().last = t.clone();
+                                break;
+                            }
+                        }
                         let others = pages.iter().filter_map(|p| p["targetId"].as_str()).filter(|t| !family.iter().any(|f| f == t));
-                        intruder = has_focus(others.map(String::from).collect()).await.is_some();
+                        intruder = states(others.map(String::from).collect()).await.iter().any(|(_, _, focus)| *focus);
                     }
                 }
             }

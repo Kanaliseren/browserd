@@ -18,3 +18,4 @@ Handoff changes are covered by bench/handoff/run.sh (sandbox service, real keypr
 Reply ≤ 40 lines: score out of 10 on top, then only real issues (file:line, why, concrete repro or reasoning, fix), most severe first. Say "no real issues" if that's the case. No nits unless they're cheap and clearly worth it.
 
 ## Results
+Sol 9: switching tabs and then sitting in the address bar left `last` on the old tab, so another agent's new tab made the service restore the old one. Fixed: with no page focused, his tab is the visible one of his in `last`'s window (a window shows only its selected tab). Harness: "an agent's tab while he types in his other tab's address bar" (fails on a51163b, passes twice; 21/21).

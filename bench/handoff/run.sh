@@ -32,6 +32,9 @@ python3 $H/keys.py "$VNC" ctrl+t;                     expect "Nand ctrl+T stays 
 agent_tab https://example.edu/;                       expect "agent tab -> Nand's new tab" 1.5 chrome://newtab
 python3 $H/keys.py "$VNC" ctrl+t 'example.org/typed\n'; expect "ctrl+T and a typed URL at once" 2.5 example.org/typed
 python3 $H/keys.py "$VNC" ctrl+shift+tab ctrl+l pause 'example.org/switched\n'; expect "switch to his other tab, then type in its address bar" 2.5 example.org/switched
+# The same while another agent opens a tab: he stays on the tab he switched to.
+python3 $H/keys.py "$VNC" ctrl+shift+tab ctrl+l pause pause pause 'example.org/again\n' & KP=$!
+sleep 0.5; agent_tab https://example.net/during; wait $KP; expect "an agent's tab while he types in his other tab's address bar" 2 example.org/again
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
 node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in front" 1 example.org/popup
