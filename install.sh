@@ -18,7 +18,8 @@ command -v apt-get >/dev/null || die "needs a Debian or Ubuntu system (apt)"
 mkdir -p "$BIN" "$UNITS" ~/.local/opt/chrome-versions
 export PATH="$BIN:$PATH"
 
-latest=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$REPO/releases/latest" | sed 's|.*/tag/v||')
+# The API, not the releases/latest redirect: that one is cached for minutes after a release.
+latest=$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p')
 [[ $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "could not find the latest release (got '$latest')"
 installed=$(bx --version 2>/dev/null | cut -d' ' -f2 || true)
 # Up to date only once a run got to the end (the service is enabled last).
