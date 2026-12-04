@@ -154,7 +154,7 @@ async fn run() -> Result<()> {
             return Ok(());
         }
         Cmd::Ab { p, session, args } => {
-            use std::os::unix::process::CommandExt;
+            use std::io::Write;
             // bx owns the session and browser: these would move the session where `bx
             // check/handoff/shot` can't find it, onto another browser, or save the whole profile's
             // cookies in a plaintext file (`--restore`; the profile keeps sign-ins already). Only
@@ -165,13 +165,14 @@ async fn run() -> Result<()> {
                 bail!("`bx ab` doesn't take {}: -p and -s pick the browser and session, and the profile keeps sign-ins; drop it", a.split('=').next().unwrap_or(a));
             }
             let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
-            let err = agent_browser()
-                // Chrome's own announced endpoint, not a port probe. Idle sessions detach after
-                // 10 min, so an abandoned agent doesn't keep Chrome "active".
-                .args(["--cdp", v["agent_ws"].as_str().context("no agent endpoint")?, "--session", &ab_session(&p.profile, &session), "--pin-tab", "--idle-timeout", "10m"])
-                .args(&args)
-                .exec();
-            bail!("agent-browser did not run: {err}");
+            // Chrome's own announced endpoint, not a port probe. Idle sessions detach after 10 min,
+            // so an abandoned agent doesn't keep Chrome "active".
+            let ws = v["agent_ws"].as_str().context("no agent endpoint")?.to_string();
+            let own = ["--cdp".into(), ws, "--session".into(), ab_session(&p.profile, &session), "--pin-tab".into(), "--idle-timeout".into(), "10m".into()];
+            let out = run_ab(&[own.as_slice(), &args].concat()).await.context("agent-browser did not run")?;
+            std::io::stdout().write_all(&out.stdout)?;
+            std::io::stderr().write_all(&out.stderr)?;
+            std::process::exit(out.status.code().unwrap_or(1));
         }
         Cmd::Start(p) => call("POST", "/start", json!({ "profile": p.profile })).await?,
         Cmd::Port(p) => {
@@ -266,6 +267,24 @@ pub fn agent_browser() -> std::process::Command {
         c.env_remove(v);
     }
     c
+}
+
+/// Runs agent-browser (stdin inherited, output captured), again up to twice when its session
+/// lost a race with a closing tab: the session attaches to every tab as it starts, and a tab
+/// closed meanwhile fails the whole command before it ran (seen in ~1 of 12 bench runs).
+pub async fn run_ab(args: &[String]) -> std::io::Result<std::process::Output> {
+    let mut tries = 0;
+    loop {
+        let out = tokio::process::Command::from(agent_browser()).args(args).stdin(std::process::Stdio::inherit()).kill_on_drop(true).output().await?;
+        let text = [out.stdout.as_slice(), &out.stderr].concat();
+        let text = String::from_utf8_lossy(&text);
+        let raced = !out.status.success() && text.contains("CDP connection failed") && text.contains("No target with given id");
+        if !raced || tries == 2 {
+            return Ok(out);
+        }
+        tries += 1;
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
 }
 
 /// agent-browser's session names are global and pin a tab: scope them by profile, so one name

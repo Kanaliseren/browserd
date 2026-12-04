@@ -149,12 +149,8 @@ async fn as_agent(agent_ws: &str, case: &Case, probe: &str) -> Result<String> {
     getrandom::fill(&mut b)?;
     let session = format!("bench-{}", b.iter().map(|x| format!("{x:02x}")).collect::<String>());
     let ab = async |args: &[&str]| -> Result<Value> {
-        let run = tokio::process::Command::from(crate::agent_browser())
-            .args(["--cdp", agent_ws, "--session", &session, "--pin-tab", "--idle-timeout", "1m"])
-            .args(args)
-            .arg("--json")
-            .kill_on_drop(true)
-            .output();
+        let all: Vec<String> = ["--cdp", agent_ws, "--session", &session, "--pin-tab", "--idle-timeout", "1m"].iter().chain(args).chain(&["--json"]).map(|a| a.to_string()).collect();
+        let run = crate::run_ab(&all);
         let out = tokio::time::timeout(Duration::from_secs(60), run).await.context("agent-browser hung")?.context("cannot run agent-browser (is it on PATH?)")?;
         let v: Value = serde_json::from_slice(&out.stdout).context("agent-browser gave no JSON")?;
         anyhow::ensure!(v["success"] == true, "agent-browser {}: {}", args[0], v["error"]);

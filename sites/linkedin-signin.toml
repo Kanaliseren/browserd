@@ -1,0 +1,5 @@
+# Nand's LinkedIn sign-in on profile `default` still holds (read-only: opens the feed).
+url = "https://www.linkedin.com/feed/"
+pass_js = "location.pathname.startsWith('/feed') && !!document.querySelector('a[href*=\"/mynetwork/\"]')"
+profile = "default"
+note = "LinkedIn stays signed in (profile default)"

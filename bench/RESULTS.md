@@ -77,3 +77,9 @@ Agents' tabs shared one window, so all but the front one got no frames: `bx shot
 ## 2026-12-03: the bench drives cases as agents do
 
 With the relay, raw-CDP bench tabs in a new window passed cf-turnstile only 19/27 (the old first-tab path 6/6), while agent-browser through the relay passed 10/10 in fresh browsers. The bench now runs every case through agent-browser and the relay (`background = true` keeps raw CDP in a hidden tab). `bx bench --fresh`: 7/7 at 3/3; cf-turnstile 6/6; google-signin 3/3.
+
+## 2026-12-04: real use (Meta Ads Manager, LinkedIn, Search Console)
+
+Driven the way a fresh agent would, from skill/browser/SKILL.md only, on profile `default`. Meta Ads Manager started logged out: one handoff (`--reason` asked for password and 2FA, no passkey), Nand signed in, `bx wait` returned `done`, and the campaigns view read fine. LinkedIn's first check landed on /login/; by the time of the task the feed and his profile loaded signed in, with no bot check. Search Console was signed in through the Google session; the performance totals read by URL. During the Meta handoff an agent's click on the same profile was refused with the retry message, as designed, while reading and `open` worked. New signed-in cases (read-only): `meta-adsmanager`, `linkedin-signin`, `search-console`.
+
+One real breakage: a session's first command failed in ~1 of 12 bench runs with "CDP connection failed: Target.attachToTarget: No target with given id found": agent-browser attaches to every tab as a session starts, and a tab another session closed at that moment fails the whole command before it runs. `bx ab` and the bench now retry that error (twice, 300 ms apart); 24/24 signed-in runs pass afterwards (before: 22/24).

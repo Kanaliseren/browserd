@@ -1,0 +1,5 @@
+# Google Search Console opens signed in with a property on profile `default` (read-only).
+url = "https://search.google.com/search-console"
+pass_js = "location.host === 'search.google.com' && !!document.querySelector('a[href*=\"performance\"]')"
+profile = "default"
+note = "Search Console signed in, with a property (profile default)"

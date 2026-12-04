@@ -1,0 +1,5 @@
+# Nand's Meta Ads Manager sign-in on profile `default` still holds (read-only: the campaigns view).
+url = "https://adsmanager.facebook.com/adsmanager/manage/campaigns"
+pass_js = "location.host === 'adsmanager.facebook.com' && location.pathname.startsWith('/adsmanager/manage') && document.querySelectorAll('[role=table], [role=grid]').length > 0"
+profile = "default"
+note = "Meta Ads Manager stays signed in (profile default)"
