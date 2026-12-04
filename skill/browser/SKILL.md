@@ -35,9 +35,20 @@ Sign in yourself; Nand answers in the chat, not in the browser. In order:
 1. Saved login: `bx secret list` shows names and fields, no values. If the site is there, fill in one command: `v=$(bx secret get <site> password) && bx ab -s <name> -- fill @e5 -- "$v"`. The `&&` skips the fill if the lookup fails (an empty fill clears the field), `--` keeps a value that starts with `-` from being read as an option, and the value never lands in your output.
 2. No saved login: in T3, call `request_secret` with `delivery: "file"` and two fields, `username` (`secret: false`) and `password`, and a `reason` naming the site and account. Store each with `bx secret set <site> <field> --file <path>`, delete the files, then fill as in step 1. Ask only when a page needs a login.
 3. Passkey offered: skip it (a phone's passkey needs Bluetooth range of riz-server). Click "Try another way", "Use your password" or "Other options" and pick a password or code.
-4. 2FA code: if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. Never ask for a TOTP seed; store one only if Nand offers it.
+4. 2FA code: if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. The first time for a site, add that its setup key would let agents make the codes (below); don't ask for the key itself.
 5. "Approve on your phone": tell Nand in the chat which site and device (`send_to_user` in T3), then `snapshot` every few seconds until the page moves on.
 6. Anything else: a CAPTCHA or bot check, a page you can't work out, or no `request_secret` (outside T3): use the live view below.
+
+### 2FA setup key (when Nand offers one)
+
+Stored as field `totp`, it lets `bx totp <site>` make the codes, so step 4 needs nothing from Nand.
+
+1. Show him how to get it (`send_to_user`). Apple Passwords shows codes but not the key:
+   - On a Mac: Passwords, File, Export All Passwords…; copy the site's `OTPAuth` cell (`otpauth://…`), then delete the CSV and empty the Bin (it holds every password).
+   - Or on the site: its 2FA settings, set up the authenticator app again, "setup key" under the QR code. He adds that same key to Apple Passwords (the site's entry, Set Up Verification Code, Enter Setup Key), then finishes on the site with a code from Passwords.
+   - Other authenticator apps: an `otpauth://` export, or the site route above.
+2. `request_secret` (`delivery: "file"`), one field `totp` (the link or the key); `bx secret set <site> totp --file <path>`; delete the file.
+3. Check it matches his phone: `request_secret` with one field `code` (what his app shows now), `bx totp <site> --check <path>`, delete the file. `"match": false`: tell him; usually another site's key, or a new key his phone doesn't have yet.
 
 Never print secret values in chat, logs, commits or screenshots.
 

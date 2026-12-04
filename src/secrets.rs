@@ -74,6 +74,19 @@ pub fn list() -> Result<BTreeMap<String, Vec<String>>> {
 
 /// The current 2FA code from field `totp` (an otpauth:// URI or a base32 seed).
 pub fn totp(name: &str) -> Result<String> {
+    Ok(parse_totp(name)?.generate_current()?)
+}
+
+/// Whether `code` (read off Nand's phone) is one the stored key made in the last 5 minutes or
+/// makes in the next 30 s: it may sit in the chat a while before it reaches us.
+pub fn totp_matches(name: &str, code: &str) -> Result<bool> {
+    let t = parse_totp(name)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs();
+    let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    Ok((0..=11u64).any(|i| t.generate((now + 30).saturating_sub(i * 30)) == code))
+}
+
+fn parse_totp(name: &str) -> Result<totp_rs::TOTP> {
     let seed = get(name, "totp")?;
     // Parser errors can quote the seed, so they're replaced, never shown.
     let bad = || anyhow::anyhow!("field `totp` of `{name}` is not a valid otpauth:// URI or base32 seed");
@@ -87,5 +100,5 @@ pub fn totp(name: &str) -> Result<String> {
     if t.secret.is_empty() || t.step == 0 || !(6..=8).contains(&t.digits) {
         return Err(bad());
     }
-    Ok(t.generate_current()?)
+    Ok(t)
 }

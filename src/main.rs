@@ -100,7 +100,13 @@ enum Cmd {
     #[command(subcommand)]
     Secret(SecretCmd),
     /// Current 2FA code for a stored login with a `totp` field.
-    Totp { name: String },
+    Totp {
+        name: String,
+        /// Instead, check a code from Nand's phone (a request_secret file) against the stored key:
+        /// prints {"match": true|false}.
+        #[arg(long)]
+        check: Option<String>,
+    },
     /// Screenshot of your tab as PNG, also when it's in the background (agent-browser's
     /// `screenshot` times out there). Never share screenshots of signed-in pages.
     Shot {
@@ -240,9 +246,13 @@ async fn run() -> Result<()> {
             };
             json!({ "saved": path, "bytes": png.len() })
         }
-        Cmd::Totp { name } => {
+        Cmd::Totp { name, check: None } => {
             println!("{}", secrets::totp(&name)?);
             return Ok(());
+        }
+        Cmd::Totp { name, check: Some(file) } => {
+            let code = std::fs::read_to_string(&file).with_context(|| format!("reading {file}"))?;
+            json!({ "match": secrets::totp_matches(&name, &code)? })
         }
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
