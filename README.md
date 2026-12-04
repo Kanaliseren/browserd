@@ -37,15 +37,15 @@ The CDP client doesn't matter on the benched sites (Stagehand and agent-browser 
 The maintainer's setup runs from a checkout (agents working on it: [AGENTS.md](AGENTS.md)):
 ```bash
 cargo install --path . --root ~/.local          # -> ~/.local/bin/bx
-ln -sf ~/agent-browser/ops/browserd.service ~/.config/systemd/user/
+ln -sf ~/browserd/ops/browserd.service ~/.config/systemd/user/
 # Who may open live views. Required on a tagged node (it has no owner login):
 mkdir -p ~/.config/systemd/user/browserd.service.d
 printf '[Service]\nEnvironment=BX_LIVE_USER=<you>@github\n' > ~/.config/systemd/user/browserd.service.d/live-user.conf
 systemctl --user enable --now browserd
 tailscale serve --bg --https=8446 http://127.0.0.1:7651   # live view, tailnet only
-ln -sfn ~/agent-browser/skill/browser ~/.agents/skills/browser
-ln -sfn ~/agent-browser/skill/browser ~/.claude/skills/browser
-ln -sf ~/agent-browser/ops/update-chrome.{service,timer} ~/.config/systemd/user/
+ln -sfn ~/browserd/skill/browser ~/.agents/skills/browser
+ln -sfn ~/browserd/skill/browser ~/.claude/skills/browser
+ln -sf ~/browserd/ops/update-chrome.{service,timer} ~/.config/systemd/user/
 systemctl --user enable --now update-chrome.timer  # weekly; benches the new Chrome, then swaps the symlink (no restart)
 ```
 Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked in `~/.local/opt/chrome-versions/<ver>`, with `~/.local/opt/google-chrome` a symlink to the current one (or `BX_CHROME`). Browsers pick up a new Chrome when they next launch.

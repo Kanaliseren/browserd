@@ -73,7 +73,7 @@ install -m 755 "$tmp/b/bx" "$BIN/bx.new" && mv -f "$BIN/bx.new" "$BIN/bx"
 rm -rf "$APP.old"; [ -d "$APP" ] && mv "$APP" "$APP.old"
 mkdir -p "$(dirname "$APP")" && mv "$tmp/b/app" "$APP" && rm -rf "$APP.old"
 for u in browserd.service update-chrome.service update-chrome.timer browserd-update.service browserd-update.timer; do
-  sed "s|%h/agent-browser|%h/.local/share/browserd/app|g" "$APP/ops/$u" > "$UNITS/$u"
+  sed "s|%h/browserd|%h/.local/share/browserd/app|g" "$APP/ops/$u" > "$UNITS/$u"
 done
 for d in ~/.claude/skills ~/.agents/skills; do mkdir -p "$d" && ln -sfn "$APP/skill/browser" "$d/browser"; done
 
