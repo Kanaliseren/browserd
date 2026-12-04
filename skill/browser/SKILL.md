@@ -28,25 +28,29 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 - Each of your tabs opens in a window of its own, so it renders even while other windows cover it. For pixels use `bx shot -s <name> /tmp/<name>-1.png` (a new file each time, owner-only). Never run `tab keep live`: it makes your tab claim focus and breaks Nand's handoffs.
 - `tab_gone` (the browser restarted): `bx ab -s <name> -- tab new <url>` binds a new tab; `open` keeps failing. Use `tab new` only after `tab_gone`.
 
-## Human checks, logins, 2FA, passkeys
+## Logins, 2FA, passkeys
 
-`bx check -s <name>` reports `challenge` by matching text, so confirm with a snapshot. When a check, login, 2FA or passkey prompt needs Nand:
+Sign in yourself; Nand answers in the chat, not in the browser. In order:
+
+1. Saved login: `bx secret list` shows names and fields, no values. If the site is there, fill in one command: `v=$(bx secret get <site> password) && bx ab -s <name> -- fill @e5 -- "$v"`. The `&&` skips the fill if the lookup fails (an empty fill clears the field), `--` keeps a value that starts with `-` from being read as an option, and the value never lands in your output.
+2. No saved login: in T3, call `request_secret` with `delivery: "file"` and two fields, `username` (`secret: false`) and `password`, and a `reason` naming the site and account. Store each with `bx secret set <site> <field> --file <path>`, delete the files, then fill as in step 1. Ask only when a page needs a login.
+3. Passkey offered: skip it (a phone's passkey needs Bluetooth range of riz-server). Click "Try another way", "Use your password" or "Other options" and pick a password or code.
+4. 2FA code: if the site has a `totp` field, `v=$(bx totp <site>) && bx ab -s <name> -- fill @e7 -- "$v"`. Otherwise call `request_secret` with one field, `code` (`delivery: "file"`), and a `reason` naming the site and where the code arrives (app, SMS, email). Fill it at once (codes expire), then delete the file. Never ask for a TOTP seed; store one only if Nand offers it.
+5. "Approve on your phone": tell Nand in the chat which site and device (`send_to_user` in T3), then `snapshot` every few seconds until the page moves on.
+6. Anything else: a CAPTCHA or bot check, a page you can't work out, or no `request_secret` (outside T3): use the live view below.
+
+Never print secret values in chat, logs, commits or screenshots.
+
+## Live view (handoff)
+
+For human checks and pages you can't get past yourself. `bx check -s <name>` reports `challenge` by matching text, so confirm with a snapshot first.
 
 1. `bx handoff -s <name> --reason "<what Nand should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It brings your tab (or the sign-in popup it opened) to the front for Nand; while he watches, every agent waits.
 2. Show Nand the link immediately, in a message that stays visible: in T3 call `send_to_user`; otherwise end your reply with it. As a subagent, finish and return the link, the handoff `id`, your session name and the profile if not `default`: your parent shows the link, runs `bx wait --id <id>`, then continues with `bx ab -s <session>` (or resumes you).
 3. `bx wait --id <id>` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: `bx ab -s <name> -- tab new <url>`, then hand off again). `"tab"` shows your tab's state. `service not running` means it is restarting: retry in a few seconds.
 4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. While Nand is in a live view, every command on that profile fails with "Nand is in a live view": wait a minute and retry. To withdraw yours: `bx handoff --cancel --id <id>`.
 
-Passkeys don't work in this browser: a phone's passkey needs Bluetooth range of riz-server. When a site offers one, say in `--reason` to pick another way (password and a 2FA code).
-
 The profile keeps the session afterwards, so this should be rare. Don't try to solve CAPTCHAs or bot checks yourself; hand them off.
-
-## Stored logins
-
-- `bx secret list`: names and fields, no values.
-- Fill, in one command: `v=$(bx secret get meta password) && bx ab -s <name> -- fill @e5 -- "$v"`; 2FA: `v=$(bx totp meta) && bx ab -s <name> -- fill @e7 -- "$v"`. The `&&` skips the fill if the lookup fails (an empty fill clears the field), `--` keeps a value that starts with `-` from being read as an option, and the value never lands in your output.
-- Ask Nand for a login only when a page needs one: T3 `request_secret` with `delivery: "file"`, one field each (username, password, totp seed if he has one). Then `bx secret set <site> <field> --file <path>` and delete the file.
-- Never print secret values in chat, logs, commits or screenshots.
 
 ## A site blocks us
 
