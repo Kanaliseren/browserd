@@ -157,9 +157,10 @@ impl Browser {
     }
 }
 
-/// The X window holding the keyboard on `display`. With no window manager, Chrome gives it to its
-/// active window, so it tells which window is in front when no page has focus (an address bar or a
-/// dialog has it). Raw X11 (Xvfb runs without auth): connection setup, then GetInputFocus.
+/// The top-level X window holding the keyboard on `display`, or the window it belongs to for a
+/// dialog of Chrome's own (file picker, print: `WM_TRANSIENT_FOR`). With no window manager, Chrome
+/// gives the keyboard to its active window, so this tells which window he is in when no page has
+/// focus (an address bar or a dialog has it). Raw X11; Xvfb runs without auth.
 pub async fn x_focus(display: u32) -> Option<u32> {
     let ask = async {
         let mut s = tokio::net::UnixStream::connect(format!("/tmp/.X11-unix/X{display}")).await.ok()?;
@@ -172,10 +173,41 @@ pub async fn x_focus(display: u32) -> Option<u32> {
         }
         let mut setup = vec![0u8; u16::from_le_bytes([head[6], head[7]]) as usize * 4];
         s.read_exact(&mut setup).await.ok()?;
-        s.write_all(&[43, 0, 1, 0]).await.ok()?; // GetInputFocus
-        let mut reply = [0u8; 32];
-        s.read_exact(&mut reply).await.ok()?;
-        (reply[0] == 1).then(|| u32::from_le_bytes([reply[8], reply[9], reply[10], reply[11]]))
+        let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+        // One request, its reply: the 32-byte head and any extra data (an error has none).
+        let mut ask = async |req: Vec<u8>| {
+            s.write_all(&req).await.ok()?;
+            let mut head = [0u8; 32];
+            s.read_exact(&mut head).await.ok()?;
+            if head[0] != 1 {
+                return None;
+            }
+            let mut extra = vec![0u8; u32_at(&head, 4) as usize * 4];
+            s.read_exact(&mut extra).await.ok()?;
+            Some((head, extra))
+        };
+        let words = |op: u8, args: &[u32]| {
+            let mut r = vec![op, 0];
+            r.extend((1 + args.len() as u16).to_le_bytes());
+            args.iter().for_each(|a| r.extend(a.to_le_bytes()));
+            r
+        };
+        let (reply, _) = ask(words(43, &[])).await?; // GetInputFocus
+        let mut w = u32_at(&reply, 8);
+        // Up to the top-level window (a child of the root): QueryTree gives root and parent.
+        for _ in 0..8 {
+            let (tree, _) = ask(words(15, &[w])).await?;
+            let (root, parent) = (u32_at(&tree, 8), u32_at(&tree, 12));
+            if parent == root || parent == 0 {
+                break;
+            }
+            w = parent;
+        }
+        // GetProperty(w, WM_TRANSIENT_FOR = 68, type WINDOW = 33, offset 0, length 1).
+        match ask(words(20, &[w, 68, 33, 0, 1])).await? {
+            (prop, data) if prop[1] == 32 && data.len() >= 4 && u32_at(&data, 0) != 0 => Some(u32_at(&data, 0)),
+            _ => Some(w),
+        }
     };
     tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
 }

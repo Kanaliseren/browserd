@@ -162,17 +162,15 @@ async fn tailscale_self() -> Option<Value> {
     v["Self"]["DNSName"].is_string().then(|| STATUS.get_or_init(|| v).clone())
 }
 
-/// The tailnet HTTPS address the live view is published on.
-async fn live_base() -> String {
+/// The tailnet HTTPS address the live view is published on. None while tailscale doesn't answer:
+/// a link Nand can't open would leave the agent waiting on nothing.
+async fn live_base() -> Option<String> {
     if let Ok(b) = std::env::var("BX_LIVE_URL") {
-        return b;
+        return Some(b);
     }
     let port = env_num("BX_LIVE_HTTPS_PORT", 8446);
-    let host = tailscale_self()
-        .await
-        .and_then(|v| v["Self"]["DNSName"].as_str().map(|s| s.trim_end_matches('.').to_string()))
-        .unwrap_or_else(|| "localhost".into());
-    format!("https://{host}:{port}")
+    let host = tailscale_self().await?["Self"]["DNSName"].as_str()?.trim_end_matches('.').to_string();
+    Some(format!("https://{host}:{port}"))
 }
 
 /// Who may open live views: the tailnet user who owns this machine (or BX_LIVE_USER).
@@ -478,7 +476,10 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
         // Checked before starting anything: without a tab there's nothing to keep in front for Nand.
         return reply(Err(anyhow!("name your tab: `bx handoff -s <session>` (or --url)")));
     }
-    let base = live_base().await; // before the slot lock: it may call tailscale
+    // Before the slot lock (it may call tailscale) and before anything changes on Nand's screen.
+    let Some(base) = live_base().await else {
+        return reply(Err(anyhow!("no live-view address: tailscale isn't answering; retry in a minute (or set BX_LIVE_URL)")));
+    };
     let run_dir = app.run_dir.clone();
     let res = with_live(&app, &r.profile, async |live| {
         let pages = live.browser.cdp.pages().await?;
@@ -527,7 +528,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             let active = Arc::new(AtomicBool::new(true));
             if let Some((family, last)) = start {
                 let known = pages.iter().filter_map(|p| p["targetId"].as_str().map(String::from)).collect();
-                let front = Front { family, last, known, his_x: HashMap::new() };
+                let front = Front { family, last, known, his_x: HashMap::new(), seen: None };
                 let (cdp, display) = (live.browser.cdp.clone(), live.browser.display);
                 tokio::spawn(keep_front(app.clone(), r.profile.clone(), id.clone(), front, cdp, display, active.clone()));
             }
@@ -587,6 +588,9 @@ struct Front {
     /// windows he is in when no page has the keyboard (his address bar), and that a window of
     /// another agent's took it (its dialog).
     his_x: HashMap<u32, i64>,
+    /// A pair seen once: learned only if the next tick sees it too, since an agent's new window
+    /// holds the keyboard for a few ms while his page still reports focus.
+    seen: Option<(u32, i64)>,
 }
 
 impl Front {
@@ -702,8 +706,12 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                         let (x, w) = (crate::browser::x_focus(display).await, window(t).await);
                         let mut f = f.lock().unwrap();
                         f.last = t.clone();
+                        // A Chrome window keeps its X window for life: the first one learned stays.
                         if let (Some(x), Some(w)) = (x, w) {
-                            f.his_x.insert(x, w);
+                            if f.seen == Some((x, w)) && !f.his_x.values().any(|v| *v == w) {
+                                f.his_x.insert(x, w);
+                            }
+                            f.seen = Some((x, w));
                         }
                     }
                     // No page of his has the keyboard: another tab took it, or he is in Chrome's own

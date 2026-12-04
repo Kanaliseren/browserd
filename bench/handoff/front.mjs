@@ -3,6 +3,8 @@
 //   node front.mjs <port> popup           the front tab opens a sign-in popup (with opener)
 //   node front.mjs <port> activate <text> brings the tab whose URL contains <text> to the front
 //   node front.mjs <port> shrink <text>   makes that tab's window 500x550 at (100,160), as a sized popup
+//   node front.mjs <port> pick <text>     that tab becomes one big file input (he clicks it)
+//   node front.mjs <port> picked <text>   prints the name of the file he picked there
 //   node front.mjs <port> alert <text>    that tab opens a confirm() once it gets focus (agent-browser leaves those open)
 const [port, cmd, arg] = process.argv.slice(2);
 const pages = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter(p => p.type === "page");
@@ -21,6 +23,14 @@ if (cmd === "shrink") { // browser-level calls: the browser endpoint, not the ta
   const { webSocketDebuggerUrl } = await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();
   const { windowId } = await send({ webSocketDebuggerUrl }, "Browser.getWindowForTarget", { targetId: pages.find(p => p.url.includes(arg)).id });
   await send({ webSocketDebuggerUrl }, "Browser.setWindowBounds", { windowId, bounds: { left: 100, top: 160, width: 500, height: 550 } });
+  process.exit(0);
+}
+if (cmd === "pick") {
+  await evalIn(pages.find(p => p.url.includes(arg)), "document.body.innerHTML = '<input type=file id=f style=\\'position:fixed;inset:0;width:100vw;height:100vh\\'>', 1");
+  process.exit(0);
+}
+if (cmd === "picked") {
+  console.log(await evalIn(pages.find(p => p.url.includes(arg)), "f.files[0]?.name ?? 'none'"));
   process.exit(0);
 }
 if (cmd === "alert") { // the tab opens an alert, which takes the keyboard from every page

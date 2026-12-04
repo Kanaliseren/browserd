@@ -29,6 +29,10 @@ must $BX ab -p $P -s web-b0000001 -- open https://example.net/; expect "agent ta
 T=$($BX ab -p $P -s web-b0000001 -- tab list --json | jq -r '.data.tabs[] | select(.active) | .tabId')
 must $BX ab -p $P -s web-b0000001 -- tab "$T"; expect "agent selects its existing tab -> handoff tab" 0.6 example.com
 VNC=$XDG_RUNTIME_DIR/browserd/vnc-$P.sock
+# Chrome's file picker is a window of its own, but his: typing a path in it must pick the file.
+python3 $H/keys.py "$VNC" click:960,600 pause; node $H/front.mjs "$PORT" pick example.com
+python3 $H/keys.py "$VNC" click:960,600 pause ctrl+l pause '/etc/hostname\n'; sleep 1.5
+[ "$(node $H/front.mjs "$PORT" picked example.com)" = hostname ] && echo "ok    his file picker keeps the keyboard" || { echo "FAIL  his file picker lost the keyboard"; fails=$((fails+1)); }
 python3 $H/keys.py "$VNC" ctrl+t;                     expect "Nand ctrl+T stays in front" 1.5 chrome://newtab
 agent_tab https://example.edu/;                       expect "agent tab -> Nand's new tab" 1.5 chrome://newtab
 python3 $H/keys.py "$VNC" ctrl+t 'example.org/typed\n'; expect "ctrl+T and a typed URL at once" 2.5 example.org/typed
@@ -49,6 +53,16 @@ node $H/front.mjs "$PORT" alert example.net/own-dialog; node $H/front.mjs "$PORT
 expect "an agent window with a dialog takes the screen -> back to his" 1.5 example.org/hung
 # Visible isn't proof he can see it (a covered window's tab reports visible): his keyboard must work.
 python3 $H/keys.py "$VNC" ctrl+l pause 'example.org/typed-after\n'; expect "... and his keyboard reaches his tab" 2 example.org/typed-after
+# An agent's new window holds the keyboard for a few ms while his page still reports focus; none
+# of those windows may be learned as his (their dialogs would then keep his screen and keys).
+for i in $(seq 10); do agent_tab "https://example.net/stress-$i-"; done
+stuck=0
+for i in $(seq 10); do
+  node $H/front.mjs "$PORT" alert "stress-$i-"; node $H/front.mjs "$PORT" activate "stress-$i-"; sleep 1.2
+  python3 $H/keys.py "$VNC" ctrl+l pause "example.org/stress-$i-typed\n"; sleep 1.5
+  [[ $(front) == *"example.org/stress-$i-typed"* ]] || stuck=$((stuck+1))
+done
+[ $stuck = 0 ] && echo "ok    10 agent windows' dialogs: his keyboard reaches his tab every time" || { echo "FAIL  $stuck of 10 agent windows' dialogs kept his keyboard"; fails=$((fails+1)); }
 # A new window of his starts in its address bar (no page has the keyboard), as an agent opens a tab.
 python3 $H/keys.py "$VNC" ctrl+n pause pause 'example.org/new-window\n' & KP=$!
 sleep 0.5; agent_tab https://example.net/during-new; wait $KP; expect "his new window (ctrl+N) while an agent opens a tab" 2 example.org/new-window
