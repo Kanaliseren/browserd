@@ -16,12 +16,11 @@ Several users on one server: each installs their own (one browserd can't share p
 Updates: a daily timer runs `bx update`, which installs the latest release when no browser is open (it restarts the service). Run `bx update` yourself any time. Chrome updates weekly, after the new build passes the bench.
 
 ## Why it passes bot checks
-Measured here, not assumed ([bench/RESULTS.md](bench/RESULTS.md)). What decides it is how Chrome is launched:
+Measured here, not assumed ([bench/RESULTS.md](bench/RESULTS.md)). What decides it is how Chrome is launched, and one CDP command:
 1. Headful (Xvfb), never headless.
 2. No `--enable-automation`; `--disable-blink-features=AutomationControlled`.
 3. Timezone matching the exit IP (`BX_TZ`, default `Europe/Amsterdam`; a server's UTC fails Cloudflare).
-
-The CDP client doesn't matter on the benched sites (Stagehand and agent-browser pass despite `Runtime.enable`).
+4. No `Runtime.enable`: Kasada (and open detectors) catch it, though Cloudflare doesn't. The relay answers agents' `Runtime.enable` itself, so agent-browser's `console`, `errors` and `eval` inside a selected `frame` don't work.
 
 ## Parts
 | Path | What |
