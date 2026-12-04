@@ -678,14 +678,15 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
             }
             if !intruder {
                 // Visible isn't enough: another window can be visible beside his and hold the keyboard.
-                // (tab, visible, has the keyboard) per tab.
+                // (tab, visible, has the keyboard) per tab. One that doesn't answer (busy) counts as
+                // showing without the keyboard, so neither his nor another's hang moves the screen.
                 let states = async |tabs: Vec<String>| {
                     let expr = "[document.visibilityState === 'visible', document.hasFocus()]";
                     let checks = tabs.iter().map(|t| c.eval(t, expr, Duration::from_millis(300)));
                     let got = futures_util::future::join_all(checks).await;
-                    tabs.into_iter().zip(got).map(|(t, r)| {
-                        let v = r.unwrap_or_default();
-                        (t, v[0] == true, v[1] == true)
+                    tabs.into_iter().zip(got).map(|(t, r)| match r {
+                        Ok(v) => (t, v[0] == true, v[1] == true),
+                        Err(_) => (t, true, false),
                     })
                     .collect::<Vec<_>>()
                 };
@@ -706,8 +707,12 @@ async fn keep_front(app: App, profile: String, id: String, front: Front, cdp: Ar
                                 break;
                             }
                         }
+                        // A takeover shows as another tab holding the keyboard, or, when that tab's
+                        // dialog holds it (no page has it, as with his address bar), as none of his
+                        // tabs showing.
                         let others = pages.iter().filter_map(|p| p["targetId"].as_str()).filter(|t| !family.iter().any(|f| f == t));
-                        intruder = states(others.map(String::from).collect()).await.iter().any(|(_, _, focus)| *focus);
+                        let shown = his.iter().any(|(_, visible, _)| *visible);
+                        intruder = !shown || states(others.map(String::from).collect()).await.iter().any(|(_, _, focus)| *focus);
                     }
                 }
             }

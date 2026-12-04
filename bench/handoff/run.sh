@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Handoff focus regression test: real keypresses (RFB over x11vnc's socket) and other agents' tabs
 # against a sandbox `bx serve` built from this checkout. Never touches the real service.
-# Usage: bench/handoff/run.sh   (after `cargo build --release`)
+# Usage: bench/handoff/run.sh   (builds target/release/bx first, so it never tests a stale binary)
 set -uo pipefail
 cd "$(dirname "$0")/../.."
+PATH=$HOME/.cargo/bin:$PATH cargo build --release -q || exit 1
 BX=$PWD/target/release/bx H=$PWD/bench/handoff
 # Fully isolated: throwaway HOME (profiles, logs, agent-browser state), runtime dir, and a live port
 # the OS picks, so runs never meet the real service or each other.
@@ -35,6 +36,13 @@ python3 $H/keys.py "$VNC" ctrl+shift+tab ctrl+l pause 'example.org/switched\n'; 
 # The same while another agent opens a tab: he stays on the tab he switched to.
 python3 $H/keys.py "$VNC" ctrl+shift+tab ctrl+l pause pause pause 'example.org/again\n' & KP=$!
 sleep 0.5; agent_tab https://example.net/during; wait $KP; expect "an agent's tab while he types in his other tab's address bar" 2 example.org/again
+# A tab whose alert holds the keyboard (no page has it, as with his address bar) still takes the
+# screen; its dialog left open behind his tab must not disturb his address bar.
+DLG=$(curl -s -X PUT "http://127.0.0.1:$PORT/json/new?https://example.net/dialog" | jq -r .id); sleep 1
+node $H/front.mjs "$PORT" alert example.net/dialog; node $H/front.mjs "$PORT" activate example.net/dialog
+expect "a tab whose alert holds the keyboard takes the screen -> back to his" 1.5 example.org/again
+python3 $H/keys.py "$VNC" ctrl+l pause pause 'example.org/hung\n'; expect "his address bar while another tab hangs" 2 example.org/hung
+curl -s "http://127.0.0.1:$PORT/json/close/$DLG" >/dev/null
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
 node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in front" 1 example.org/popup

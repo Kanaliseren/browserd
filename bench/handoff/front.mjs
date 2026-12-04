@@ -2,6 +2,7 @@
 //   node front.mjs <port>                 which tab is visible
 //   node front.mjs <port> popup           the front tab opens a sign-in popup (with opener)
 //   node front.mjs <port> activate <text> brings the tab whose URL contains <text> to the front
+//   node front.mjs <port> alert <text>    that tab opens an alert() once it gets focus (no agent-browser accepts it)
 const [port, cmd, arg] = process.argv.slice(2);
 const pages = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter(p => p.type === "page");
 const send = (p, method, params = {}) => new Promise(res => {
@@ -13,6 +14,10 @@ const send = (p, method, params = {}) => new Promise(res => {
 const evalIn = async (p, expression) => (await send(p, "Runtime.evaluate", { expression, returnByValue: true, userGesture: true }))?.result?.value;
 if (cmd === "activate") {
   await send(pages.find(p => p.url.includes(arg)), "Page.bringToFront");
+  process.exit(0);
+}
+if (cmd === "alert") { // the tab opens an alert, which takes the keyboard from every page
+  await send(pages.find(p => p.url.includes(arg)), "Runtime.evaluate", { expression: "addEventListener('focus', () => alert('x')), 1" });
   process.exit(0);
 }
 const visible = [];
