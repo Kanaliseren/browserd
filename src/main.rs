@@ -248,6 +248,14 @@ fn ab_session(profile: &str, session: &str) -> String {
 
 /// The CDP target id of the tab agent-browser session `session` is bound to.
 async fn session_tab(profile: &str, session: &str) -> Result<String> {
+    // agent-browser keeps `<session>.target` for every session that opened a tab; asking it about
+    // an unknown one (a typo) would open a blank tab for it.
+    let dir = std::env::var_os("AGENT_BROWSER_SOCKET_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default()).join("agent-browser"));
+    if !dir.join(format!("{}.target", ab_session(profile, session))).exists() {
+        bail!("no session `{session}` on profile `{profile}` (typo in the name?); `bx ab -s {session} -- open <url>` first");
+    }
     // Never starts the browser: a stopped profile has no session tabs.
     // A slot is briefly busy (another handoff starting, a scan): its entry then has no endpoint.
     let mut tries = 0;

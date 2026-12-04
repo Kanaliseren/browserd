@@ -37,6 +37,8 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 3. `bx wait --id <id>` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: `bx ab -s <name> -- tab new <url>`, then hand off again). `"tab"` shows your tab's state. `service not running` means it is restarting: retry in a few seconds.
 4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. While Nand is in a handoff's live view, clicks on that profile fail with "Nand is typing in a handoff": wait a minute and retry (reading pages still works). To withdraw yours: `bx handoff --cancel --id <id>`.
 
+Passkeys don't work in this browser: a phone's passkey needs Bluetooth range of riz-server. When a site offers one, say in `--reason` to pick another way (password and a 2FA code).
+
 The profile keeps the session afterwards, so this should be rare. Don't try to solve CAPTCHAs or bot checks yourself; hand them off.
 
 ## Stored logins

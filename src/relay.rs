@@ -2,8 +2,8 @@
 //! in a window of its own. Chrome draws only the front tab of each window, so agents' tabs in one
 //! shared window stalled in the background (no frames: screenshots timed out, clicks took ~5 s).
 //! Alone in its window, a tab stays in front and keeps rendering even under other windows.
-//! While Nand watches a handoff, it also holds back agents' clicks: Chrome raises the window an
-//! agent clicks in, and his keystrokes (a password, a code) would land in that page.
+//! While Nand watches a handoff, it also holds back what would raise an agent's window over his
+//! (a click, a tab switch): his keystrokes (a password, a code) would land in that page.
 
 use anyhow::Result;
 use std::sync::Arc;
@@ -95,7 +95,7 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Ar
     let up = async {
         while let Some(Ok(m)) = from_agent.next().await {
             if watched.load(Ordering::SeqCst) > 0 {
-                if let Some(no) = refused(&m) {
+                if let Some(no) = refused(&m).or_else(|| kept_back(&m)) {
                     if to_agent.lock().await.send(no).await.is_err() {
                         break;
                     }
@@ -146,6 +146,26 @@ fn refused(m: &Message) -> Option<Message> {
     Some(Message::text(no.to_string()))
 }
 
+/// Bringing a tab to the front (agent-browser's tab switch) gets an empty success in place of
+/// reaching Chrome: each agent tab renders in its own window, so none needs to be in front, and
+/// agent-browser tracks its current tab itself.
+fn kept_back(m: &Message) -> Option<Message> {
+    let Message::Text(text) = m else { return None };
+    if !text.contains("activateTarget") && !text.contains("bringToFront") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(text).ok()?;
+    match v["method"].as_str()? {
+        "Target.activateTarget" | "Page.bringToFront" => {}
+        _ => return None,
+    }
+    let mut ok = json!({ "id": v["id"], "result": {} });
+    if let Some(s) = v.get("sessionId") {
+        ok["sessionId"] = s.clone();
+    }
+    Some(Message::text(ok.to_string()))
+}
+
 /// `Target.createTarget` from an agent opens a new window instead of a tab in the focused one.
 fn own_window(m: Message) -> Message {
     let Message::Text(text) = &m else { return m };
@@ -185,6 +205,10 @@ mod tests {
         assert!(no(r#"{"id":8,"method":"Input.dispatchTouchEvent","params":{"type":"touchStart","touchPoints":[]}}"#).is_some());
         assert!(no(r#"{"id":9,"method":"Input.dispatchMouseEvent","params":{"type":"mouseMoved","x":1,"y":2}}"#).is_none());
         assert!(no(r#"{"id":10,"method":"Input.dispatchKeyEvent","params":{"type":"keyDown"}}"#).is_none());
+        let kept = |s: &str| kept_back(&Message::text(s)).map(|m| serde_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
+        assert_eq!(kept(r#"{"id":11,"method":"Target.activateTarget","params":{"targetId":"T"}}"#).unwrap(), json!({ "id": 11, "result": {} }));
+        assert_eq!(kept(r#"{"id":12,"sessionId":"S","method":"Page.bringToFront"}"#).unwrap()["sessionId"], "S");
+        assert!(kept(r#"{"id":13,"method":"Runtime.evaluate","params":{"expression":"'Page.bringToFront'"}}"#).is_none());
     }
 
     #[test]

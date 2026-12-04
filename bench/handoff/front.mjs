@@ -62,8 +62,8 @@ if (cmd === "alert") { // the tab opens an alert, which takes the keyboard from 
 const visible = [];
 // The visible tab that has focus, else the visible one (a ctrl+T tab's keyboard is in the address
 // bar, so its page has no focus). A tab an agent keeps live also reports "visible".
-const states = [];
-for (const p of pages) states.push([p, await evalIn(p, "[document.visibilityState, document.hasFocus()]")]);
+// All at once: a tab stuck on a dialog takes the full 2 s timeout.
+const states = await Promise.all(pages.map(async p => [p, await evalIn(p, "[document.visibilityState, document.hasFocus()]")]));
 const focused = states.filter(([, s]) => s?.[0] === "visible" && s[1]).map(([p]) => p);
 visible.push(...(focused.length ? focused : states.filter(([, s]) => s?.[0] === "visible").map(([p]) => p)));
 // No page has the keyboard (his address bar, a dialog): every window's selected tab reports

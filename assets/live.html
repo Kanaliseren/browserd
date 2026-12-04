@@ -41,20 +41,29 @@
   const base = location.pathname.replace(/\/$/, '');
   const status = document.getElementById('status');
   const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + base + '/ws';
-  const rfb = new RFB(document.getElementById('screen'), url);
-  rfb.scaleViewport = true;
-  rfb.addEventListener('connect', () => status.textContent = 'live');
-  rfb.addEventListener('disconnect', () => status.textContent = 'disconnected (reload to retry)');
+  // Reconnects in place (a reload would lose text typed below); gives up after 5 failures in a row
+  // (the handoff ended or expired).
+  let rfb, live = false, failures = 0, finished = false;
+  const connect = () => {
+    rfb = new RFB(document.getElementById('screen'), url);
+    rfb.scaleViewport = true;
+    rfb.addEventListener('connect', () => { live = true; failures = 0; status.textContent = 'live'; });
+    rfb.addEventListener('disconnect', () => {
+      live = false;
+      if (finished) return;
+      if (++failures > 5) { status.textContent = 'disconnected (the handoff may have ended; ask the agent)'; return; }
+      status.textContent = 'reconnecting…';
+      setTimeout(connect, 2000);
+    });
+  };
+  connect();
   // Phones have no VNC keyboard: send typed text as key presses.
   const keysym = (ch) => { const c = ch.codePointAt(0); return c < 0x100 ? c : 0x01000000 + c; };
-  let live = false;
-  rfb.addEventListener('connect', () => live = true);
-  rfb.addEventListener('disconnect', () => live = false);
   document.getElementById('typer').addEventListener('submit', (e) => {
     e.preventDefault();
     const box = document.getElementById('text');
     // noVNC drops keys while not connected: keep the text (a login code) for a retry.
-    if (!live) { status.textContent = 'not connected: text kept; reload, then Send again'; return; }
+    if (!live) { status.textContent = 'not connected: text kept; Send again once it says live'; return; }
     for (const ch of box.value) rfb.sendKey(keysym(ch));
     box.value = '';
     rfb.focus();
@@ -63,6 +72,7 @@
   document.getElementById('done').addEventListener('click', async () => {
     const res = await fetch(base + '/done', { method: 'POST' }).catch(() => null);
     if (!res || !res.ok) { status.textContent = 'Done failed (link expired?). Tell the agent.'; return; }
+    finished = true;
     rfb.disconnect();
     document.body.innerHTML = '<p style="padding:24px">Thanks. The agent continues.</p>';
   });
