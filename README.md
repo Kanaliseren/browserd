@@ -27,8 +27,10 @@ The CDP client doesn't matter on the benched sites (Stagehand and agent-browser 
 | `src/browser.rs` | Launch: Xvfb (`-displayfd`) + Chrome flags + TZ, stable CDP port per profile, x11vnc for handoffs, the challenge detector |
 | `src/daemon.rs` | `bx serve`: control API on a 0600 unix socket, live view on 127.0.0.1:7651, idle reaper, handoffs (30 min TTL) |
 | `src/bench.rs` | `bx bench`: runs `sites/*.toml` through the same launch; signed-in cases run in the service's browser |
+| `src/recipe.rs` | `bx run`: replays a saved recipe (an agent's steps for a repeat task) and returns items checked against its JSON Schema; fails at the step the page no longer matches |
 | `src/secrets.rs` | `bx secret`, `bx totp`: 0600 TOML files in `~/.config/browserd/secrets` |
 | `sites/` | One file per site case |
+| `bench/recipes/` | The recipes from the real test (Meta and LinkedIn Ad Library); examples for the skill |
 | `bench/probe/` | Python engine-comparison matrix (Patchright, Camoufox, nodriver, Playwright); diagnostics only |
 | `ops/` | systemd units: the service, the Chrome updater (weekly), `bx update` (daily) |
 | `install.sh` | Install and update from a release (also what `bx update` runs) |
@@ -52,7 +54,7 @@ Needs: `Xvfb`, `x11vnc`, `novnc` (apt), Google Chrome unpacked in `~/.local/opt/
 
 Settings: env on the service, in a drop-in like `~/.config/systemd/user/browserd.service.d/*.conf`: `BX_TZ` (Europe/Amsterdam), `BX_MAX` (4 browsers), `BX_IDLE_MIN` (30), `BX_HANDOFF_MIN` (30), `BX_LIVE_PORT` (7651), `BX_LIVE_HTTPS_PORT` (8446), `BX_LIVE_URL`, `BX_LIVE_USER`, `BX_CHROME`.
 
-Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), Chrome logs in `…/browserd/logs`, bench rows in `…/browserd/bench.jsonl`, secrets in `~/.config/browserd/secrets` (0600).
+Data: profiles in `~/.local/share/browserd/profiles/<name>` (0700), Chrome logs in `…/browserd/logs`, bench rows in `…/browserd/bench.jsonl`, recipes in `…/browserd/recipes`, secrets in `~/.config/browserd/secrets` (0600).
 
 ## Known limits
 - Stored logins filled with `"$(bx secret get …)"` pass through `bx`'s and agent-browser's arguments, which other local users can read in `/proc` (agents may read stored logins by design).

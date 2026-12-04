@@ -5,6 +5,7 @@ mod bench;
 mod browser;
 mod cdp;
 mod daemon;
+mod recipe;
 mod relay;
 mod secrets;
 
@@ -37,6 +38,23 @@ enum Cmd {
         /// agent-browser arguments.
         #[arg(last = true, required = true)]
         args: Vec<String>,
+    },
+    /// Replay a saved recipe in your session's tab and print its typed results as JSON; with no
+    /// name, list the saved recipes. A step that no longer matches the page fails at that step.
+    Run {
+        /// Recipe name (a file in ~/.local/share/browserd/recipes) or a path to one.
+        name: Option<String>,
+        #[command(flatten)]
+        p: P,
+        /// Your session name (from `bx session`).
+        #[arg(short, long)]
+        session: Option<String>,
+        /// A param's value, `key=value` (repeatable); others keep the recipe's defaults.
+        #[arg(long = "param")]
+        params: Vec<String>,
+        /// Stop once this many items are collected.
+        #[arg(long)]
+        limit: Option<std::num::NonZeroUsize>,
     },
     /// Start the profile's browser if needed; print its CDP endpoint as JSON.
     Start(P),
@@ -163,24 +181,16 @@ async fn run() -> Result<()> {
         }
         Cmd::Ab { p, session, args } => {
             use std::io::Write;
-            // bx owns the session and browser: these would move the session where `bx
-            // check/handoff/shot` can't find it, onto another browser, or save the whole profile's
-            // cookies in a plaintext file (`--restore`; the profile keeps sign-ins already). Only
-            // options count: after agent-browser's own `--` come values (a fill).
-            const OWNED: [&str; 8] = ["--session", "--namespace", "--cdp", "--auto-connect", "--restore", "--session-name", "--state", "--no-pin-tab"];
-            let opts = args.iter().take_while(|a| *a != "--");
-            if let Some(a) = opts.into_iter().find(|a| OWNED.iter().any(|f| a == f || a.starts_with(&format!("{f}=")))) {
-                bail!("`bx ab` doesn't take {}: -p and -s pick the browser and session, and the profile keeps sign-ins; drop it", a.split('=').next().unwrap_or(a));
-            }
-            let v = call("POST", "/start", json!({ "profile": p.profile })).await?;
-            // Chrome's own announced endpoint, not a port probe. Idle sessions detach after 10 min,
-            // so an abandoned agent doesn't keep Chrome "active".
-            let ws = v["agent_ws"].as_str().context("no agent endpoint")?.to_string();
-            let own = ["--cdp".into(), ws, "--session".into(), ab_session(&p.profile, &session), "--pin-tab".into(), "--idle-timeout".into(), "10m".into()];
-            let out = run_ab(&[own.as_slice(), &args].concat()).await.context("agent-browser did not run")?;
+            refuse_owned(&args)?;
+            let out = run_ab(&[ab_base(&p.profile, &session).await?, args].concat()).await.context("agent-browser did not run")?;
             std::io::stdout().write_all(&out.stdout)?;
             std::io::stderr().write_all(&out.stderr)?;
             std::process::exit(out.status.code().unwrap_or(1));
+        }
+        Cmd::Run { name: None, .. } => recipe::list()?,
+        Cmd::Run { name: Some(name), p, session, params, limit } => {
+            let session = session.context("name your session: `bx run <recipe> -s <session>`")?;
+            recipe::run(&name, &p.profile, &session, &params, limit).await?
         }
         Cmd::Start(p) => call("POST", "/start", json!({ "profile": p.profile })).await?,
         Cmd::Port(p) => {
@@ -265,6 +275,28 @@ async fn run() -> Result<()> {
     };
     println!("{}", serde_json::to_string_pretty(&out)?);
     Ok(())
+}
+
+/// bx owns the session and browser: these would move the session where `bx check/handoff/shot`
+/// can't find it, onto another browser, or save the whole profile's cookies in a plaintext file
+/// (`--restore`; the profile keeps sign-ins already). Only options count: after agent-browser's own
+/// `--` come values (a fill).
+pub fn refuse_owned(args: &[String]) -> Result<()> {
+    const OWNED: [&str; 8] = ["--session", "--namespace", "--cdp", "--auto-connect", "--restore", "--session-name", "--state", "--no-pin-tab"];
+    let opts = args.iter().take_while(|a| *a != "--");
+    if let Some(a) = opts.into_iter().find(|a| OWNED.iter().any(|f| a == f || a.starts_with(&format!("{f}=")))) {
+        bail!("`bx ab` doesn't take {}: -p and -s pick the browser and session, and the profile keeps sign-ins; drop it", a.split('=').next().unwrap_or(a));
+    }
+    Ok(())
+}
+
+/// The agent-browser options that put a command in the session's own tab of the profile's browser
+/// (started if needed). Chrome's own announced endpoint, not a port probe. Idle sessions detach
+/// after 10 min, so an abandoned agent doesn't keep Chrome "active".
+pub async fn ab_base(profile: &str, session: &str) -> Result<Vec<String>> {
+    let v = call("POST", "/start", json!({ "profile": profile })).await?;
+    let ws = v["agent_ws"].as_str().context("no agent endpoint")?.to_string();
+    Ok(vec!["--cdp".into(), ws, "--session".into(), ab_session(profile, session), "--pin-tab".into(), "--idle-timeout".into(), "10m".into()])
 }
 
 /// Where `bx`'s agent-browser sessions keep their state.

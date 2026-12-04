@@ -1,0 +1,73 @@
+about = "Active ads in the Meta Ad Library (logged out) for a keyword and country: id, advertiser, start date, text, platforms"
+params = { query = "nike", country = "NL" }
+
+[[step]]
+what = "search results: active ads of all types for the keyword in the country"
+ab = ["open", "https://www.facebook.com/ads/library/?active_status=active&ad_type=all&country={{country:url}}&q={{query:url}}&search_type=keyword_unordered&media_type=all"]
+
+[[step]]
+what = "the first ad cards have loaded"
+ab = ["wait", "--text", "Library ID"]
+
+[extract]
+key = "id"
+js = '''
+(() => {
+  // Platform icons are unlabeled SVGs; their tooltips name them. An unknown icon fails the schema.
+  const ICONS = { "M12 6.022C12 2.696": "Facebook", "M6 3.227a2.773": "Instagram", "M6 0c3.17 0 5.74": "Audience Network",
+                  "M6 0C2.706 0 0 2.585": "Messenger", "M6.006.06c1.72": "Threads", "M4.28 2.92a.523.523": "WhatsApp" };
+  const MONTHS = { Jan: 1, Feb: 2, Mar: 3, Apr: 4, May: 5, Jun: 6, Jul: 7, Aug: 8, Sep: 9, Oct: 10, Nov: 11, Dec: 12 };
+  const pad = n => String(n).padStart(2, "0");
+  return [...document.querySelectorAll("span")].filter(e => /^Library ID: \d+$/.test(e.textContent)).map(idEl => {
+    let card = idEl;
+    while (card && !card.innerText.includes("See ad details")) card = card.parentElement;
+    return card;
+  }).filter(card => /^\W*Active\n/.test(card.innerText)).map(card => {
+    // Meta mixes a few ended ("Inactive") ads into the active results; they are dropped above.
+    const idEl = [...card.querySelectorAll("span")].find(e => /^Library ID: \d+$/.test(e.textContent));
+    const lines = card.innerText.split("\n").map(l => l.trim()).filter(Boolean);
+    const m = card.innerText.match(/Started running on (\w{3}) (\d{1,2}), (\d{4})/);
+    const label = [...card.querySelectorAll("span")].find(e => e.textContent === "Platforms");
+    const icons = label ? [...label.nextElementSibling.querySelectorAll("svg")] : [];
+    return {
+      id: idEl.textContent.replace("Library ID: ", ""),
+      // The advertiser's name is the line under "See ad details" (a Facebook page or an Instagram account).
+      advertiser: lines[lines.indexOf("See ad details") + 1] || null,
+      started: m ? `${m[3]}-${pad(MONTHS[m[1]])}-${pad(m[2])}` : null,
+      text: card.querySelector('[style*="pre-wrap"]')?.innerText.trim() || null,
+      platforms: icons.map(s => {
+        const d = s.querySelector("path").getAttribute("d");
+        return Object.entries(ICONS).find(([k]) => d.startsWith(k))?.[1] ?? `unknown icon ${d.slice(0, 20)}`;
+      }),
+    };
+  });
+})()
+'''
+
+[extract.more]
+rounds = 300
+
+[[extract.more.step]]
+what = "remember how many ads are on the page"
+ab = ["eval", "window.bxCount = document.body.innerText.split('Library ID:').length"]
+
+[[extract.more.step]]
+what = "scroll to load the next ads"
+ab = ["scroll", "down", "20000"]
+
+[[extract.more.step]]
+what = "wait until more ads show (loads take 1-3 s; times out at the end of the list)"
+ab = ["wait", "--fn", "document.body.innerText.split('Library ID:').length > window.bxCount", "--timeout", "8000"]
+optional = true
+
+[extract.schema]
+type = "object"
+required = ["id", "advertiser", "started", "text", "platforms"]
+additionalProperties = false
+
+[extract.schema.properties]
+id = { type = "string", pattern = "^[0-9]+$" }
+advertiser = { type = "string", minLength = 1 }
+started = { type = "string", format = "date" }
+text = { type = ["string", "null"] }
+platforms = { type = "array", minItems = 1, uniqueItems = true, items = { enum = ["Facebook", "Instagram", "Audience Network", "Messenger", "Threads", "WhatsApp"] } }
