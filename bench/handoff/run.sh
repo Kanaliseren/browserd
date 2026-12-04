@@ -6,10 +6,11 @@ set -uo pipefail
 cd "$(dirname "$0")/../.."
 PATH=$HOME/.cargo/bin:$PATH cargo build --release -q || exit 1
 BX=$PWD/target/release/bx H=$PWD/bench/handoff
-# Fully isolated: throwaway HOME (profiles, logs, agent-browser state), runtime dir, and a live port
-# the OS picks, so runs never meet the real service or each other.
+# Fully isolated: throwaway HOME (profiles, logs, agent-browser state), runtime dir, a live port
+# the OS picks and a fixed live URL (no Tailscale needed), so runs never meet the real service or
+# each other.
 export BX_CHROME="${BX_CHROME:-$(readlink -f ~/.local/opt/google-chrome)/opt/google/chrome/chrome}"
-export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) BX_LIVE_PORT=0 BX_LIVE_USER=test@example
+export HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) BX_LIVE_PORT=0 BX_LIVE_USER=test@example BX_LIVE_URL=https://sandbox.invalid
 chmod 700 "$XDG_RUNTIME_DIR"
 $BX serve >"$XDG_RUNTIME_DIR/serve.log" 2>&1 & SP=$!
 P=handoff-test; fails=0
@@ -70,6 +71,21 @@ done
 # A new window of his starts in its address bar (no page has the keyboard), as an agent opens a tab.
 python3 $H/keys.py "$VNC" ctrl+n pause pause 'example.org/new-window\n' & KP=$!
 sleep 0.5; agent_tab https://example.net/during-new; wait $KP; expect "his new window (ctrl+N) while an agent opens a tab" 2 example.org/new-window
+# While he watches, another agent's clicks are refused: a click raises its window, and his keys
+# (a password) would land in that page.
+LIVE=$(grep -o 'live 127.0.0.1:[0-9]*' "$XDG_RUNTIME_DIR/serve.log" | cut -d: -f2)
+TOKEN=$($BX handoff -p $P -s web-a0000001 | jq -r .url | sed 's|.*/live/||')
+must $BX ab -p $P -s web-c0000001 -- open https://example.net/clicker
+must $BX ab -p $P -s web-c0000001 -- eval "document.body.innerHTML = '<input id=t>'"; sleep 1.5
+node $H/front.mjs "$PORT" field example.org/new-window
+node $H/viewer.mjs "$LIVE" "$TOKEN" & VW=$!; sleep 1
+python3 $H/keys.py "$VNC" slow:abcdefghijklmnopqrstuvwxyz0123456789 & KP=$!
+refused=0; for i in 1 2 3; do sleep 0.5; out=$($BX ab -p $P -s web-c0000001 -- click '#t' 2>&1); [[ $out == *handoff* ]] && refused=$((refused+1)); done
+wait $KP; sleep 0.5; viewer=$(kill -0 $VW 2>/dev/null && echo up || echo down); kill $VW 2>/dev/null
+mine=$(node $H/front.mjs "$PORT" value example.org/new-window); theirs=$(node $H/front.mjs "$PORT" eval example.net/clicker "t.value")
+[ "$mine" = abcdefghijklmnopqrstuvwxyz0123456789 ] && [ -z "$theirs" ] && [ $refused = 3 ] && echo "ok    another agent's clicks while he types are refused; no key leaks" \
+  || { echo "FAIL  clicks while he types: his field '$mine', theirs '$theirs', refused $refused/3, viewer $viewer, token ${#TOKEN} chars"; fails=$((fails+1)); }
+must $BX ab -p $P -s web-c0000001 -- click '#t'   # after he leaves, clicks work again
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
 ID=$($BX handoff -p $P -s web-a0000001 | jq -r .id); note_vnc; sleep 1
 node $H/front.mjs "$PORT" popup;                      expect "Nand's popup in front" 1 example.org/popup
@@ -119,9 +135,10 @@ agent_tab https://example.net/cover2; sleep 1
 ID=$($BX handoff -p $P -s web-a0000008 | jq -r .id); note_vnc; sleep 1
 agent_tab https://example.net/after2; expect "agent's popup with a dialog at handoff stays on top of its opener" 1.5 auth-popup
 $BX handoff -p $P --cancel --id "$ID" >/dev/null
-# An agent opened a file picker, then hands off: the picker must stay his to type into.
+# An agent opened a file picker (then another agent's window covered it) and hands off: the
+# picker must come back and be his to type into.
 must $BX ab -p $P -s web-a0000007 -- open https://example.org/upload
-node $H/front.mjs "$PORT" openpick example.org/upload; sleep 1.5
+node $H/front.mjs "$PORT" openpick example.org/upload; sleep 1.5; agent_tab https://example.net/over-picker; sleep 1
 ID=$($BX handoff -p $P -s web-a0000007 | jq -r .id); note_vnc; sleep 1
 python3 $H/keys.py "$VNC" ctrl+l pause '/etc/hostname\n'; sleep 1.5
 [ "$(node $H/front.mjs "$PORT" picked example.org/upload)" = hostname ] && echo "ok    handoff on an agent's open file picker keeps it his" || { echo "FAIL  handoff buried the agent's file picker"; fails=$((fails+1)); }

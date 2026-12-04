@@ -122,7 +122,7 @@ pub async fn serve() -> Result<()> {
     let _ = std::fs::remove_file(&sock);
     let unix = tokio::net::UnixListener::bind(&sock)?;
     set_mode(&sock, 0o600);
-    eprintln!("bx: control {}, live 127.0.0.1:{live_port}", sock.display());
+    eprintln!("bx: control {}, live 127.0.0.1:{}", sock.display(), tcp.local_addr()?.port());
 
     tokio::spawn(reaper(app.clone()));
     tokio::select! {
@@ -551,7 +551,7 @@ async fn handoff(State(app): State<App>, Json(r): Json<Req>) -> Response {
             live.handoff = Some(Handoff { id, token: t, reason: r.reason.clone(), target, created: Instant::now(), state: HandoffState::Pending, active });
         }
         let h = live.handoff.as_ref().expect("set above");
-        Ok(json!({ "profile": r.profile, "id": h.id, "url": format!("{base}/live/{}", h.token), "expires_min": handoff_ttl().as_secs() / 60 }))
+        Ok(json!({ "profile": r.profile, "id": h.id, "url": format!("{base}/live/{}", h.token), "expires_s": handoff_ttl().saturating_sub(h.created.elapsed()).as_secs() }))
     })
     .await;
     reply(res)
@@ -593,16 +593,21 @@ async fn bring_front(cdp: &Arc<crate::cdp::Cdp>, family: &[String], display: u32
     for t in family {
         cdp.call("Target.activateTarget", json!({ "targetId": t }), None).await?;
     }
-    if let Some((dialog, owner)) = before.filter(|(top, owner)| top != owner) {
-        // Chrome moves the keyboard to the raised window shortly after.
-        for _ in 0..10 {
-            match crate::browser::x_focus(display).await {
-                Some((_, now)) if now == owner => {
-                    crate::browser::x_raise(display, dialog).await;
-                    break;
-                }
-                _ => tokio::time::sleep(Duration::from_millis(30)).await,
+    // Chrome moves the keyboard to the raised window shortly after; a dialog of that window (a
+    // file picker the agent opened) goes back on top of it, with the keyboard.
+    for _ in 0..10 {
+        match crate::browser::x_focus(display).await {
+            Some((top, owner)) if top != owner => {
+                crate::browser::x_raise(display, top).await;
+                break;
             }
+            Some((top, _)) if Some((top, top)) != before => {
+                if let Some(d) = crate::browser::x_dialog_of(display, top).await {
+                    crate::browser::x_raise(display, d).await;
+                }
+                break;
+            }
+            _ => tokio::time::sleep(Duration::from_millis(30)).await,
         }
     }
     Ok(family.last().cloned().unwrap_or_default())
@@ -1005,7 +1010,7 @@ async fn live_ws(State(app): State<App>, headers: HeaderMap, Path(token): Path<S
     }
     let Some(s) = by_token(&app, &token).await else { return StatusCode::NOT_FOUND.into_response() };
     // Validated and connected under the slot lock, so a link can never reach a later handoff's screen.
-    let (vnc, deadline) = {
+    let (vnc, deadline, watched) = {
         let mut g = s.lock().await;
         let Some(live) = g.as_mut() else { return StatusCode::NOT_FOUND.into_response() };
         let Some(h) = live.handoff.as_ref().filter(|h| h.token == token && state_name(h) == "pending") else {
@@ -1017,17 +1022,26 @@ async fn live_ws(State(app): State<App>, headers: HeaderMap, Path(token): Path<S
             Err(e) => return reply(Err(e)),
         };
         match tokio::net::UnixStream::connect(&sock).await {
-            Ok(v) => (v, deadline),
+            Ok(v) => (v, deadline, live.browser.relay.watched.clone()),
             Err(e) => return reply(Err(e.into())),
         }
     };
     // Ends when x11vnc stops (Done, cancel, a new handoff) or the handoff's TTL runs out.
-    ws.protocols(["binary"]).on_upgrade(move |socket| pump(socket, vnc, deadline))
+    ws.protocols(["binary"]).on_upgrade(move |socket| pump(socket, vnc, deadline, watched))
 }
 
-/// websockify: WebSocket binary frames <-> the VNC byte stream, until `deadline`.
-async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant) {
+/// websockify: WebSocket binary frames <-> the VNC byte stream, until `deadline`. While it runs,
+/// the relay holds back agents' clicks (`watched`).
+async fn pump(ws: WebSocket, vnc: tokio::net::UnixStream, deadline: Instant, watched: Arc<std::sync::atomic::AtomicUsize>) {
     use futures_util::{SinkExt, StreamExt};
+    struct Watching(Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for Watching {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    watched.fetch_add(1, Ordering::SeqCst);
+    let _watching = Watching(watched);
     let (mut tx, mut rx) = ws.split();
     let (mut vr, mut vw) = vnc.into_split();
     let up = async {

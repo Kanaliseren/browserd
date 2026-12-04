@@ -47,9 +47,14 @@
   rfb.addEventListener('disconnect', () => status.textContent = 'disconnected (reload to retry)');
   // Phones have no VNC keyboard: send typed text as key presses.
   const keysym = (ch) => { const c = ch.codePointAt(0); return c < 0x100 ? c : 0x01000000 + c; };
+  let live = false;
+  rfb.addEventListener('connect', () => live = true);
+  rfb.addEventListener('disconnect', () => live = false);
   document.getElementById('typer').addEventListener('submit', (e) => {
     e.preventDefault();
     const box = document.getElementById('text');
+    // noVNC drops keys while not connected: keep the text (a login code) for a retry.
+    if (!live) { status.textContent = 'not connected: text kept; reload, then Send again'; return; }
     for (const ch of box.value) rfb.sendKey(keysym(ch));
     box.value = '';
     rfb.focus();

@@ -228,6 +228,27 @@ pub async fn x_focus(display: u32) -> Option<(u32, u32)> {
     tokio::time::timeout(Duration::from_millis(300), ask).await.ok().flatten()
 }
 
+/// The topmost shown dialog of Chrome's own (file picker) that belongs to top-level window `owner`.
+pub async fn x_dialog_of(display: u32, owner: u32) -> Option<u32> {
+    let ask = async {
+        let mut x = X::open(display).await?;
+        let (tree, _) = x.ask(15, &[owner]).await?;
+        let (_, kids) = x.ask(15, &[u32_at(&tree, 8)]).await?; // the root's children, bottom to top
+        let mut found = None;
+        for w in kids.chunks_exact(4).map(|c| u32_at(c, 0)) {
+            let Some((prop, data)) = x.ask(20, &[w, 68, 33, 0, 1]).await else { continue };
+            if prop[1] == 32 && data.len() >= 4 && u32_at(&data, 0) == owner {
+                // GetWindowAttributes: map state 2 is shown.
+                if x.ask(3, &[w]).await.is_some_and(|(attrs, _)| attrs[26] == 2) {
+                    found = Some(w);
+                }
+            }
+        }
+        found
+    };
+    tokio::time::timeout(Duration::from_millis(500), ask).await.ok().flatten()
+}
+
 /// Puts `window` (his file picker) back on top with the keyboard, after his browser window was
 /// raised over another agent's.
 pub async fn x_raise(display: u32, window: u32) {

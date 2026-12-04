@@ -38,10 +38,15 @@ pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool, list: bool) ->
     anyhow::ensure!(runs >= 1, "--runs must be at least 1");
     let dir = sites_dir();
     let mut cases: Vec<(String, Case)> = vec![];
+    let mut all = vec![];
     for entry in std::fs::read_dir(&dir).with_context(|| format!("no sites dir {}", dir.display()))? {
         let path = entry?.path();
         let Some(name) = path.file_stem().map(|s| s.to_string_lossy().to_string()) else { continue };
-        if path.extension().is_none_or(|e| e != "toml") || (!names.is_empty() && !names.contains(&name)) {
+        if path.extension().is_none_or(|e| e != "toml") {
+            continue;
+        }
+        all.push(name.clone());
+        if !names.is_empty() && !names.contains(&name) {
             continue;
         }
         let case: Case = toml::from_str(&std::fs::read_to_string(&path)?).with_context(|| format!("{}", path.display()))?;
@@ -52,7 +57,7 @@ pub async fn run(names: Vec<String>, runs: u32, fresh_only: bool, list: bool) ->
         cases.push((name, case));
     }
     // A misspelled name must not vanish behind the ones that matched.
-    let unknown: Vec<_> = names.iter().filter(|n| !cases.iter().any(|(c, _)| c == *n) && !dir.join(format!("{n}.toml")).exists()).collect();
+    let unknown: Vec<_> = names.iter().filter(|n| !all.contains(n)).collect();
     anyhow::ensure!(unknown.is_empty(), "no such case: {unknown:?} (see `bx bench --list`)");
     cases.sort_by(|a, b| a.0.cmp(&b.0));
     anyhow::ensure!(!cases.is_empty(), "no matching cases in {}", dir.display());

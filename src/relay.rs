@@ -2,8 +2,12 @@
 //! in a window of its own. Chrome draws only the front tab of each window, so agents' tabs in one
 //! shared window stalled in the background (no frames: screenshots timed out, clicks took ~5 s).
 //! Alone in its window, a tab stays in front and keeps rendering even under other windows.
+//! While Nand watches a handoff, it also holds back agents' clicks: Chrome raises the window an
+//! agent clicks in, and his keystrokes (a password, a code) would land in that page.
 
 use anyhow::Result;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
@@ -16,6 +20,8 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 pub struct Relay {
     /// What agents connect to, in place of Chrome's own `ws_url`.
     pub ws_url: String,
+    /// Live views connected to this browser's screen; clicks are refused while above zero.
+    pub watched: Arc<AtomicUsize>,
     task: JoinHandle<()>,
 }
 
@@ -36,6 +42,8 @@ pub fn serve(listener: TcpListener, chrome_ws: &str) -> Relay {
     let path = chrome_ws.split("://").nth(1).and_then(|r| r.find('/').map(|i| &r[i..])).unwrap_or("/");
     let ws_url = format!("ws://127.0.0.1:{port}{path}");
     let (upstream, path) = (chrome_ws.to_string(), path.to_string());
+    let watched = Arc::new(AtomicUsize::new(0));
+    let w = watched.clone();
     let task = tokio::spawn(async move {
         // Connections live in this task's set, so stopping the relay (Chrome closed) ends them too.
         let mut conns = tokio::task::JoinSet::new();
@@ -46,13 +54,13 @@ pub fn serve(listener: TcpListener, chrome_ws: &str) -> Relay {
                 continue;
             };
             while conns.try_join_next().is_some() {}
-            let (upstream, path) = (upstream.clone(), path.clone());
+            let (upstream, path, w) = (upstream.clone(), path.clone(), w.clone());
             conns.spawn(async move {
-                let _ = pipe(tcp, &upstream, &path, port).await;
+                let _ = pipe(tcp, &upstream, &path, port, w).await;
             });
         }
     });
-    Relay { ws_url, task }
+    Relay { ws_url, watched, task }
 }
 
 /// Chrome's own handshake checks, which the relay would otherwise bypass: the secret browser path,
@@ -64,7 +72,7 @@ fn allowed(req: &Request, path: &str, port: u16) -> bool {
         && [format!("127.0.0.1:{port}"), format!("localhost:{port}")].iter().any(|h| h == host)
 }
 
-async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16) -> Result<()> {
+async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16, watched: Arc<AtomicUsize>) -> Result<()> {
     // Full-page screenshots arrive as one large message; Chrome's own cap is 256 MB.
     let config = WebSocketConfig::default().max_message_size(Some(256 << 20)).max_frame_size(Some(256 << 20));
     let check = |req: &Request, resp: Response| {
@@ -81,10 +89,19 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16) -> Result<(
         anyhow::Ok((agent, chrome))
     };
     let (agent, chrome) = tokio::time::timeout(std::time::Duration::from_secs(10), handshake).await??;
-    let (mut to_agent, mut from_agent) = agent.split();
+    let (to_agent, mut from_agent) = agent.split();
     let (mut to_chrome, mut from_chrome) = chrome.split();
+    let to_agent = tokio::sync::Mutex::new(to_agent); // Chrome's replies and our refusals
     let up = async {
         while let Some(Ok(m)) = from_agent.next().await {
+            if watched.load(Ordering::SeqCst) > 0 {
+                if let Some(no) = refused(&m) {
+                    if to_agent.lock().await.send(no).await.is_err() {
+                        break;
+                    }
+                    continue;
+                }
+            }
             if to_chrome.send(own_window(m)).await.is_err() {
                 break;
             }
@@ -93,17 +110,40 @@ async fn pipe(tcp: TcpStream, upstream: &str, path: &str, port: u16) -> Result<(
     };
     let down = async {
         while let Some(Ok(m)) = from_chrome.next().await {
-            if to_agent.send(m).await.is_err() {
+            if to_agent.lock().await.send(m).await.is_err() {
                 break;
             }
         }
-        let _ = to_agent.close().await;
+        let _ = to_agent.lock().await.close().await;
     };
     tokio::select! {
         _ = up => {}
         _ = down => {}
     }
     Ok(())
+}
+
+/// A click or touch that starts on a page (it raises that page's window) gets an error reply in
+/// place of reaching Chrome.
+fn refused(m: &Message) -> Option<Message> {
+    let Message::Text(text) = m else { return None };
+    if !text.contains("Input.dispatch") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(text).ok()?;
+    let press = match (v["method"].as_str()?, v["params"]["type"].as_str()?) {
+        ("Input.dispatchMouseEvent", "mousePressed") | ("Input.dispatchTouchEvent", "touchStart") => true,
+        _ => false,
+    };
+    if !press {
+        return None;
+    }
+    let message = "Nand is typing in a handoff on this browser, so clicks wait until he is done; retry in a minute";
+    let mut no = json!({ "id": v["id"], "error": { "code": -32000, "message": message } });
+    if let Some(s) = v.get("sessionId") {
+        no["sessionId"] = s.clone();
+    }
+    Some(Message::text(no.to_string()))
 }
 
 /// `Target.createTarget` from an agent opens a new window instead of a tab in the focused one.
@@ -134,6 +174,17 @@ mod tests {
         assert_eq!(out(r#"{"id":2,"method":"Target.createTarget"}"#)["params"]["newWindow"], true);
         assert!(out(r#"{"id":3,"method":"Target.createTarget","params":{},"sessionId":"S"}"#)["params"].get("newWindow").is_none());
         assert!(out(r#"{"id":4,"method":"Runtime.evaluate","params":{"expression":"'Target.createTarget'"}}"#)["params"].get("newWindow").is_none());
+    }
+
+    #[test]
+    fn only_presses_are_refused() {
+        let no = |s: &str| refused(&Message::text(s)).map(|m| serde_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
+        let r = no(r#"{"id":7,"sessionId":"S","method":"Input.dispatchMouseEvent","params":{"type":"mousePressed","x":1,"y":2}}"#).unwrap();
+        assert_eq!((r["id"].clone(), r["sessionId"].clone()), (json!(7), json!("S")));
+        assert!(r["error"]["message"].as_str().unwrap().contains("handoff"));
+        assert!(no(r#"{"id":8,"method":"Input.dispatchTouchEvent","params":{"type":"touchStart","touchPoints":[]}}"#).is_some());
+        assert!(no(r#"{"id":9,"method":"Input.dispatchMouseEvent","params":{"type":"mouseMoved","x":1,"y":2}}"#).is_none());
+        assert!(no(r#"{"id":10,"method":"Input.dispatchKeyEvent","params":{"type":"keyDown"}}"#).is_none());
     }
 
     #[test]

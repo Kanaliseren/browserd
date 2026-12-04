@@ -35,7 +35,7 @@ bx ab -s web-1a2b3c4d -- close                    # detaches; Chrome keeps runni
 1. `bx handoff -s <name> --reason "<what Nand should do>"` prints an `id` and a live-view `url` (tailnet only, expires in 30 min). It keeps your tab in front for Nand until he's done.
 2. Show Nand the link immediately, in a message that stays visible: in T3 call `send_to_user`; otherwise end your reply with it. As a subagent, finish and return the link, the handoff `id`, your session name and the profile if not `default`: your parent shows the link, runs `bx wait --id <id>`, then continues with `bx ab -s <session>` (or resumes you).
 3. `bx wait --id <id>` returns within 100 s with `"handoff"`: `pending` (run it again), `done` (continue), `expired` or `cancelled` (ask Nand, then hand off again), `none` (the service restarted: `bx ab -s <name> -- tab new <url>`, then hand off again). `"tab"` shows your tab's state. `service not running` means it is restarting: retry in a few seconds.
-4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. To withdraw yours: `bx handoff --cancel --id <id>`.
+4. If another agent's handoff is open on the profile, `bx handoff` refuses: wait a minute and retry. While Nand is in a handoff's live view, clicks on that profile fail with "Nand is typing in a handoff": wait a minute and retry (reading pages still works). To withdraw yours: `bx handoff --cancel --id <id>`.
 
 The profile keeps the session afterwards, so this should be rare. Don't try to solve CAPTCHAs or bot checks yourself; hand them off.
 
