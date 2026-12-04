@@ -99,7 +99,8 @@ fn load(path: &Path) -> Result<Recipe> {
 }
 
 /// Replaces `{{name}}`, `{{name:url}}` and `{{name:js}}` with the param's value, as it is,
-/// percent-encoded or as a JS string. `{{…}}` that isn't one of those (JS) stays as it is.
+/// percent-encoded or as a JS string. Other `{{…}}` (JS) stays as it is, but `{{name:word}}` on a
+/// declared param with an unknown word is an error (a typo).
 fn fill(s: &str, params: &BTreeMap<String, String>) -> Result<String> {
     let (mut out, mut rest) = (String::new(), s);
     while let Some(i) = rest.find("{{") {
@@ -229,14 +230,16 @@ pub async fn run(name: &str, profile: &str, session: &str, set: &[String], limit
             anyhow::ensure!(item.is_object(), "extract.js must return objects, got {} at index {n}\n{}", kind(&item), repair("extract.js"));
             // The schema path names the rule and its field (`/properties/started/format`); instance
             // paths and extra keys can come from the page, so they're left out.
-            let errors: Vec<String> = schema
+            let mut errors: Vec<String> = schema
                 .iter_errors(&item)
-                .take(5)
                 .map(|e| match e.kind() {
                     jsonschema::error::ValidationErrorKind::Required { property } => format!("missing required field {property}"),
                     _ => format!("fails {}", e.schema_path()),
                 })
                 .collect();
+            errors.sort();
+            errors.dedup(); // without instance paths, two array elements failing one rule read the same
+            errors.truncate(5);
             if !errors.is_empty() {
                 bail!("item {n} doesn't match extract.schema:\n  {}\n{}", errors.join("\n  "), repair("extract.js (or the schema, if the data really changed shape)"));
             }
