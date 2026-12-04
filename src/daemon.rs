@@ -424,13 +424,15 @@ async fn list(State(app): State<App>) -> Response {
     reply(Ok(json!({ "running": running, "profiles": profiles, "chrome": chrome_info() })))
 }
 
-/// The Chrome build new launches use and when the updater last moved to it: a stale date means
-/// the weekly update keeps failing (`journalctl --user -u update-chrome`).
+/// The Chrome build new launches use, when the updater last moved to it (a stale date means the
+/// weekly update keeps failing: `journalctl --user -u update-chrome`), and whether new launches
+/// draw WebGL on the GPU.
 fn chrome_info() -> Value {
     let link = crate::browser::home().join(".local/opt/google-chrome");
     let version = std::fs::read_link(&link).ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()));
     let days = std::fs::symlink_metadata(&link).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() / 86400);
-    json!({ "version": version, "days_since_update": days })
+    let gpu = crate::browser::render_flags().iter().any(|f| f.starts_with("--use-angle"));
+    json!({ "version": version, "days_since_update": days, "gpu": gpu })
 }
 
 /// Every tab of the profile with what it shows (ok, challenge, blocked). Queried outside the slot

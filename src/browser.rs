@@ -41,6 +41,28 @@ pub fn timezone() -> String {
     std::env::var("BX_TZ").unwrap_or_else(|_| "Europe/Amsterdam".into())
 }
 
+/// How Chrome draws WebGL. On a GPU this user can open, with a hardware Vulkan driver installed
+/// (`mesa-vulkan-drivers`): ANGLE on Vulkan, so WebGL runs on the GPU and Chrome's own compositing
+/// stays off Vulkan (Skia on Vulkan fails under Xvfb, which has no DRI3, and retries forever).
+/// Otherwise SwiftShader, in software: ~13 cores for 9 fps on a WebGL stress page where the
+/// Radeon 780M gives 61 fps for 0.7 (bench/RESULTS.md). `BX_GPU=0` forces software.
+pub fn render_flags() -> &'static [&'static str] {
+    const GPU: &[&str] = &["--use-angle=vulkan", "--disable-features=Vulkan", "--ignore-gpu-blocklist"];
+    const SOFTWARE: &[&str] = &["--enable-unsafe-swiftshader"];
+    if std::env::var("BX_GPU").is_ok_and(|v| v == "0") {
+        return SOFTWARE;
+    }
+    let render_node = std::fs::read_dir("/dev/dri").into_iter().flatten().flatten().any(|e| {
+        e.file_name().to_string_lossy().starts_with("renderD") && std::fs::OpenOptions::new().read(true).write(true).open(e.path()).is_ok()
+    });
+    // lvp is Mesa's software Vulkan: no better than SwiftShader.
+    let vulkan_driver = ["/usr/share/vulkan/icd.d", "/etc/vulkan/icd.d"].iter().flat_map(std::fs::read_dir).flatten().flatten().any(|e| {
+        let name = e.file_name().to_string_lossy().into_owned();
+        name.ends_with(".json") && !name.starts_with("lvp")
+    });
+    if render_node && vulkan_driver { GPU } else { SOFTWARE }
+}
+
 pub struct Browser {
     pub profile: String,
     pub display: u32,
@@ -325,9 +347,8 @@ async fn start_chrome(profile: &str, dir: &Path, display: u32) -> Result<(Child,
             "--disable-renderer-backgrounding",
             "--disable-background-timer-throttling",
             "--disable-backgrounding-occluded-windows",
-            // WebGL in software; without a GPU, Chrome would otherwise expose none.
-            "--enable-unsafe-swiftshader",
         ])
+        .args(render_flags())
         .env_clear()
         .envs(["HOME", "PATH", "LANG", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"].into_iter().filter_map(|k| std::env::var(k).ok().map(|v| (k, v))))
         .env("DISPLAY", format!(":{display}"))
