@@ -139,3 +139,18 @@ The relay now replies to agents' `Runtime.enable` itself and never forwards it. 
 The four failing DataDome cases carry `known_failure`: they run and report but don't fail the bench, so they don't block releases.
 
 Full check before release: `bx bench --runs 3` on every fresh case: all 3/3 except cf-antibot 2/3 (the known burst noise above); `bench/handoff/run.sh` 0 failures. After `systemctl --user restart browserd`: google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3, then 3/3 on a rerun (one "CDP session detached" while opening the tab, the same race as two "No target with given id" errors on signed-in cases earlier that day, before this change).
+
+## 2026-12-05: WebGL on the GPU
+
+Chrome 158 on Xvfb with the Radeon 780M (user ACL on `/dev/dri/renderD128`, `mesa-vulkan-drivers` 26.2). Under Xvfb, `--use-angle=gl`/`gl-egl` land on Mesa's llvmpipe (software: Xvfb has no DRI3), also with `EGL_PLATFORM=surfaceless`. `--use-angle=vulkan` with the Vulkan feature on gets the GPU for WebGPU but Skia can't make a Vulkan context and the GPU process retries forever (the old Docker hang). `--use-angle=vulkan --disable-features=Vulkan`: WebGL on radv, Skia off Vulkan, pixels reach Xvfb (live view and `bx shot` unchanged).
+
+| WebGL stress page (200k points, heavy shader) | fps | Chrome CPU (cores) |
+|---|---|---|
+| SwiftShader (before) | 9 | 13.0 |
+| Radeon 780M, ANGLE on Vulkan | 61 (vsync) | 0.7 |
+
+Ordinary pages (Zillow, Nike, Booking, The Verge, YouTube; 15 s of load and scroll, 2 runs each) cost the same CPU either way: layout and JS dominate, not drawing.
+
+bx now picks the GPU when a render node is openable and a hardware Vulkan ICD exists (`BX_GPU=0` forces software; `bx list` shows `gpu`). `bx bench --runs 3` fresh: all 3/3 except cf-turnstile 2/3 and cf-background-tab 2/3 in the burst; alternating GPU and software one run at a time, cf-turnstile 5/5 vs 5/5 and cf-background-tab 4/4 vs 4/4, so burst noise, not the GPU. DataDome, 1 run each with GPU: leboncoin pass, tripadvisor/g2/allegro still blocked, so the GPU isn't what DataDome keys on either.
+
+Signed-in, after `systemctl --user restart browserd` (`bx list`: `"gpu": true`): google-signin, linkedin-signin, search-console 3/3; meta-adsmanager 2/3 then 3/3 (the same "session detached" race on its first run as in the 0.2.2 check; not GPU-related). `bench/handoff/run.sh` 0 failures.
